@@ -486,7 +486,10 @@ async fn handle_hardened_connection(
                     ack_msg
                 };
 
-                if let Err(e) = framed.send(ack_response.into_bytes().into()).await {
+                if let Err(e) = framed
+                    .send(bytes::Bytes::from(ack_response.into_bytes()))
+                    .await
+                {
                     eprintln!(
                         "[ERR] Connection #{} failed to send ACK: {}",
                         session.connection_id, e
@@ -509,7 +512,10 @@ async fn handle_hardened_connection(
 
                 // Send error response
                 let error_msg = format!("ERROR: {}", e);
-                if let Err(send_err) = framed.send(error_msg.into_bytes().into()).await {
+                if let Err(send_err) = framed
+                    .send(bytes::Bytes::from(error_msg.into_bytes()))
+                    .await
+                {
                     eprintln!(
                         "[ERR] Connection #{} failed to send error response: {}",
                         session.connection_id, send_err

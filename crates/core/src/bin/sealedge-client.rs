@@ -919,7 +919,7 @@ async fn send_chunk_hardened(
     }
 
     framed
-        .send(serialized.into())
+        .send(bytes::Bytes::from(serialized))
         .await
         .context("Failed to send chunk via framed transport")?;
 
