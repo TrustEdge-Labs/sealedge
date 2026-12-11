@@ -42,7 +42,11 @@ regex = "1.0"
 utoipa = { version = "4.0", features = ["axum_extras", "chrono", "uuid"], optional = true }
 
 # Feature-gated: postgres
-sqlx = { version = "0.8", features = ["runtime-tokio", "tls-native-tls", "postgres", "chrono", "uuid", "migrate"], optional = true }
+# default-features = false: sqlx's default features include the `any` driver,
+# which resolves sqlx-sqlite (and libsqlite3-sys) into Cargo.lock even though
+# only Postgres is used — cargo-audit then flags libsqlite3-sys advisories for
+# code we never build. We enable exactly what the platform uses.
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-native-tls", "postgres", "chrono", "uuid", "migrate", "macros"], optional = true }
 bcrypt = { version = "0.15", optional = true }
 
 # Feature-gated: http (token hashing and env config loading)
