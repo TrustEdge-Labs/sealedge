@@ -14,7 +14,7 @@
 use anyhow::Result;
 use ed25519_dalek::SigningKey;
 use rand_core::OsRng;
-use sealedge_core::{assign_receipt, create_receipt, verify_signature_chain};
+use sealedge_core::{assign_receipt, create_receipt, signature_continuity_screen};
 
 fn main() -> Result<()> {
     println!("🏢 Sealedge Receipt Demo: The Office Analogy in Action\n");
@@ -117,8 +117,8 @@ fn main() -> Result<()> {
     println!("🔗 Step 5: Verify the complete ownership chain");
     let chain = vec![original_envelope.clone(), assignment_envelope.clone()];
     // NOTE: this checks envelope signatures + issuer/beneficiary continuity only —
-    // not receipt-chain integrity (see verify_signature_chain docs).
-    let chain_valid = verify_signature_chain(&chain);
+    // not receipt-chain integrity (see signature_continuity_screen docs).
+    let chain_valid = signature_continuity_screen(&chain);
     println!(
         "   Signature + continuity check: {}",
         if chain_valid {

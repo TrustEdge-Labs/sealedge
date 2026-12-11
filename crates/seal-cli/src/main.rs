@@ -23,7 +23,7 @@ use rand_chacha::ChaCha20Rng;
 use sealedge_core::{
     archive_digest, cek_wrap_info, chunk_aad_v2, decrypt_segment, encrypt_segment,
     format_archive_id, hpke_open_cek, hpke_seal_cek, hpke_seal_cek_with_rng, is_encrypted_key_file,
-    read_manifest, recipient_id, seeded_test_rng, segment_hash, sign_manifest, validate_archive,
+    read_manifest, recipient_id, seeded_wrap_rng, segment_hash, sign_manifest, validate_archive,
     verify_manifest, ArchiveWriter, AudioMetadata, CamVideoMetadata, ChronicleState, ChunkInfo,
     ContentKey, DeviceBundle, DeviceInfo, DeviceKeypair, EncryptionBlock, GenericMetadata,
     HpkeSuite, LogMetadata, PointAttestation, ProfileMetadata, RecipientEntry, RotationRecord,
@@ -31,7 +31,7 @@ use sealedge_core::{
     HPKE_KDF_ID, HPKE_KEM_ID,
 };
 use serde::Serialize;
-use std::io::{BufReader, BufWriter, Read, Write as _};
+use std::io::{BufReader, BufWriter, Read, Seek, Write as _};
 use std::time::Instant;
 use zeroize::Zeroizing;
 // Shared wire types from sealedge-types (accessed via sealedge-core re-export or directly).
@@ -52,6 +52,58 @@ use sealedge_core::backends::YubiKeyBackend;
 /// Emit a security warning when --unencrypted is used.
 fn warn_unencrypted() {
     eprintln!("\u{26A0} WARNING: --unencrypted generates/reads plaintext key files. Key material is NOT protected at rest. Use only for CI/automation.");
+}
+
+/// Emit a security warning when --seed is used (H1).
+fn warn_seeded() {
+    eprintln!(
+        "\u{26A0} WARNING: --seed produces deterministic, byte-reproducible output for TESTING ONLY. Identical inputs always produce identical archives (revealing content equality), and key material is derived from a test seed. Never use for production captures."
+    );
+}
+
+/// Warn when a URL uses plaintext HTTP (L6): the response — e.g. a verification
+/// receipt or a JWKS — can be read and modified in transit. Case-insensitive:
+/// reqwest treats `HTTP://` the same as `http://`.
+fn warn_if_http(url: &str) {
+    if url
+        .get(..7)
+        .map(|p| p.eq_ignore_ascii_case("http://"))
+        .unwrap_or(false)
+    {
+        eprintln!(
+            "\u{26A0} WARNING: {url} uses plaintext HTTP — the response can be read and modified in transit. Use https:// in production."
+        );
+    }
+}
+
+/// Warn when a request that started on any scheme ended up on plaintext HTTP
+/// after redirects (L6): reqwest's default policy follows an https:// URL that
+/// 302s to http:// without any indication.
+fn warn_if_downgraded_to_http(response: &reqwest::Response) {
+    if response.url().scheme() == "http" {
+        eprintln!(
+            "\u{26A0} WARNING: request ended on plaintext HTTP ({}) after redirects — the response can be read and modified in transit.",
+            response.url()
+        );
+    }
+}
+
+/// Stream `reader` through BLAKE3 and return the 32-byte digest, without
+/// buffering the whole content (H3-style bounded RAM). Used by seeded wraps
+/// to bind key material to the full input content (H1).
+fn hash_reader_content<R: Read>(reader: &mut R) -> Result<[u8; 32]> {
+    let mut hasher = Hasher::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .context("Failed to hash input content for seeded wrap")?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(*hasher.finalize().as_bytes())
 }
 
 /// Carries a specific exit code through the error propagation chain.
@@ -368,15 +420,24 @@ struct UnwrapCmd {
         help = "Output file path for recovered data"
     )]
     output: PathBuf,
-    /// Optional expected signer. When set, unwrap fails unless it equals the
-    /// manifest's device.public_key. The signature is always verified against the
-    /// manifest's embedded key regardless; this flag pins which signer you expect.
+    /// Expected signer. REQUIRED by default: the signature is verified against the
+    /// manifest's own embedded key, so without a pin it proves only internal
+    /// consistency — anyone can sign a manifest with their own key. Fails closed
+    /// when the pin does not match.
     #[arg(
         long = "device-pub",
         value_name = "KEY",
-        help = "Optional expected signer (ed25519:<base64>); pins manifest.device.public_key"
+        help = "Expected signer (ed25519:<base64>); pins manifest.device.public_key (required unless --allow-unpinned)"
     )]
     device_pub: Option<String>,
+    /// Proceed without pinning the expected signer. Authenticity is NOT
+    /// established: the signature check proves only that the manifest is
+    /// internally consistent (M1).
+    #[arg(
+        long,
+        help = "Proceed without an expected signer (authenticity NOT established)"
+    )]
+    allow_unpinned: bool,
     /// Accept plaintext key files without passphrase prompt (for CI/automation only)
     #[arg(long)]
     unencrypted: bool,
@@ -788,6 +849,9 @@ fn handle_wrap(args: WrapCmd) -> Result<()> {
     if args.unencrypted {
         warn_unencrypted();
     }
+    if args.seed.is_some() {
+        warn_seeded();
+    }
     // Producer/consumer share one cap (sealedge_core::MAX_CHUNK_SIZE_BYTES): wrap
     // refuses a larger --chunk-size and readers refuse a larger stored chunk (F10,
     // SA1-style symmetry) — so a valid wrap can never produce an unreadable chunk.
@@ -797,6 +861,23 @@ fn handle_wrap(args: WrapCmd) -> Result<()> {
             sealedge_core::MAX_CHUNK_SIZE_BYTES,
             args.chunk_size
         );
+    }
+
+    // L4: reject non-finite floats up front. NaN/∞ have no JSON representation —
+    // they would make manifest.json unwritable/unparseable and the canonical
+    // bytes ambiguous. Fail before any output is created.
+    for (flag, value) in [
+        ("--chunk-seconds", args.chunk_seconds),
+        ("--sample-rate", args.sample_rate),
+        ("--latitude", args.latitude),
+        ("--longitude", args.longitude),
+        ("--altitude", args.altitude),
+    ] {
+        if let Some(v) = value {
+            if !v.is_finite() {
+                anyhow::bail!("{flag} must be a finite number (got {v})");
+            }
+        }
     }
 
     // Validate backend-specific requirements up front
@@ -864,12 +945,25 @@ fn handle_wrap(args: WrapCmd) -> Result<()> {
     // avoids leaving an empty .seal directory). The context string is kept as
     // "Failed to read input file" for a missing/unreadable input so the message
     // is stable (N1) across the streaming rewrite.
-    if fs::metadata(&args.input)
-        .with_context(|| format!("Failed to read input file: {}", args.input.display()))?
-        .len()
-        == 0
-    {
+    let input_meta = fs::metadata(&args.input)
+        .with_context(|| format!("Failed to read input file: {}", args.input.display()))?;
+    if input_meta.len() == 0 {
         anyhow::bail!("Input file is empty");
+    }
+
+    // H1: seeded (--seed) wraps bind the CEK + HPKE ephemerals to the FULL input
+    // content AND the chunk size, so two wraps under the same seed can never
+    // share key material while encrypting different bytes under the same
+    // per-index nonce (different content, or the same content under different
+    // chunk boundaries). That needs a first hash pass over the input, so seeded
+    // mode requires a seekable regular file; production (unseeded) wraps keep
+    // the single-pass streaming path untouched. --sign-only has no CEK to bind,
+    // so it skips the pass and the seekable requirement.
+    let bind_content = args.seed.is_some() && !args.sign_only;
+    if bind_content && !input_meta.is_file() {
+        anyhow::bail!(
+            "--seed requires a regular, seekable input file (deterministic mode re-reads the input to bind key material to its content)"
+        );
     }
 
     // Open input for streaming (H3): read one chunk at a time, never the whole
@@ -877,6 +971,29 @@ fn handle_wrap(args: WrapCmd) -> Result<()> {
     let input_file = fs::File::open(&args.input)
         .with_context(|| format!("Failed to read input file: {}", args.input.display()))?;
     let mut reader = BufReader::new(input_file);
+
+    // Seeded mode only (H1): first pass — stream the whole input through BLAKE3
+    // (bounded RAM), rewind, and derive the content-bound test RNG from
+    // (seed, chunk_size, digest). Same input + same chunk size + same seed
+    // still yields byte-identical output (M2); any difference in content or
+    // chunking yields different key material.
+    let mut content_digest: Option<[u8; 32]> = None;
+    let mut seed_rng = match args.seed.filter(|_| !args.sign_only) {
+        Some(seed) => {
+            let digest = hash_reader_content(&mut reader)?;
+            reader
+                .rewind()
+                .context("Failed to rewind input for the seeded wrap pass")?;
+            content_digest = Some(digest);
+            Some(seeded_wrap_rng(seed, args.chunk_size as u64, &digest))
+        }
+        None => None,
+    };
+    // H1/TOCTOU: hash the plaintext actually wrapped and compare it against the
+    // first-pass digest after the loop — if the input changed between the two
+    // passes, the CEK would be bound to bytes that were never sealed, which
+    // reopens the same-seed two-time pad against an honestly-wrapped copy.
+    let mut wrap_hasher = content_digest.map(|_| Hasher::new());
 
     // Validate output name, then lay down the .seal skeleton via the streaming
     // writer (it creates chunks/ and signatures/).
@@ -893,14 +1010,14 @@ fn handle_wrap(args: WrapCmd) -> Result<()> {
     let mut writer = ArchiveWriter::create(&args.output)
         .with_context(|| format!("Failed to create archive: {}", args.output.display()))?;
 
-    // Initialize RNG - seeded if provided, otherwise use default
+    // Initialize RNG - seeded if provided, otherwise use default. Note: the
+    // per-chunk nonce stream stays bound to (seed, index) — safe because the
+    // content-bound CEK differs across distinct inputs wrapped with the same
+    // seed (nonce reuse under DIFFERENT keys is not a two-time pad).
     let mut rng: Box<dyn RngCore> = match args.seed {
         Some(seed) => Box::new(ChaCha20Rng::seed_from_u64(seed)),
         None => Box::new(rand::rng()),
     };
-    // Separate rand_core-0.6 CSPRNG for the CEK + HPKE ephemerals so a seeded
-    // wrap is byte-deterministic (M2). None ⇒ production OsRng path.
-    let mut seed_rng = args.seed.map(seeded_test_rng);
 
     // Resolve chunk_seconds: cam.video default 2.0, generic default 0.0
     let chunk_seconds = match args.profile.as_str() {
@@ -951,6 +1068,11 @@ fn handle_wrap(args: WrapCmd) -> Result<()> {
         }
         let i = chunk_count;
 
+        // H1/TOCTOU: track the plaintext actually sealed (see wrap_hasher above).
+        if let Some(h) = wrap_hasher.as_mut() {
+            h.update(&chunk_data);
+        }
+
         // Encrypted mode: on-disk chunk is [nonce:24][ciphertext]. Sign-only mode
         // stores the plaintext chunk directly. Nonces are drawn in-loop, one per
         // chunk in index order (SA3).
@@ -984,6 +1106,22 @@ fn handle_wrap(args: WrapCmd) -> Result<()> {
             continuity_hash: hex::encode(outcome.continuity),
         });
         chunk_count += 1;
+    }
+
+    // H1/TOCTOU: the bytes just wrapped must match the first-pass digest the
+    // CEK is bound to. A mismatch means the input changed between the two
+    // passes (or the rewind landed somewhere else) — refuse to finalize so a
+    // raced wrap can never pair with an honest wrap as a two-time pad. The
+    // partially-written directory is inert: it has no manifest.json and no
+    // signature, so `seal verify` rejects it.
+    if let (Some(h), Some(expected)) = (wrap_hasher.as_ref(), content_digest.as_ref()) {
+        let wrapped_digest = *h.finalize().as_bytes();
+        if &wrapped_digest != expected {
+            anyhow::bail!(
+                "input changed during the seeded wrap — the sealed bytes do not match \
+                 the content-bound key material; re-run the wrap"
+            );
+        }
     }
 
     // Build profile metadata and compute end time
@@ -1487,24 +1625,42 @@ fn handle_unwrap(args: UnwrapCmd) -> Result<()> {
     // Version dispatch (M3) before any signature check.
     require_supported_version(&manifest.trst_version)?;
 
-    // Optional signer pin (N3): if the caller states an expected signer, it must
-    // equal the manifest's embedded device key. The signature is verified against
-    // that embedded key either way; this just fails closed on an unexpected signer.
-    if let Some(expected) = args.device_pub.as_deref() {
-        let expected = if expected.starts_with("ed25519:") || expected.starts_with("ecdsa-p256:") {
-            expected.to_string()
-        } else {
-            format!("ed25519:{}", expected)
-        };
-        if expected != manifest.device.public_key {
-            return Err(CliExitError {
-                code: 10,
-                message: format!(
-                    "Signer mismatch: expected {}, archive is signed by {}",
-                    expected, manifest.device.public_key
-                ),
+    // Signer pin (M1): the signature below is verified against the manifest's
+    // OWN embedded device key, so without pinning an expected signer it proves
+    // only internal consistency — anyone can sign a manifest with their own key
+    // and get "Signature: PASS". Default: refuse to proceed.
+    // --allow-unpinned proceeds with a loud warning.
+    match args.device_pub.as_deref() {
+        Some(expected) => {
+            let expected =
+                if expected.starts_with("ed25519:") || expected.starts_with("ecdsa-p256:") {
+                    expected.to_string()
+                } else {
+                    format!("ed25519:{}", expected)
+                };
+            if expected != manifest.device.public_key {
+                return Err(CliExitError {
+                    code: 10,
+                    message: format!(
+                        "Signer mismatch: expected {}, archive is signed by {}",
+                        expected, manifest.device.public_key
+                    ),
+                }
+                .into());
             }
-            .into());
+        }
+        None => {
+            if args.allow_unpinned {
+                eprintln!(
+                    "\u{26A0} WARNING: signer NOT pinned (--allow-unpinned). The signature check proves the archive is internally consistent — it does NOT establish who produced it."
+                );
+            } else {
+                anyhow::bail!(
+                    "refusing to unwrap without an expected signer: pass --device-pub <ed25519:...> \
+                     (the key that signed this archive), or --allow-unpinned to proceed without \
+                     establishing authenticity"
+                );
+            }
         }
     }
 
@@ -2249,14 +2405,18 @@ async fn load_jwks(source: Option<&str>) -> Result<String> {
     let src = source
         .ok_or_else(|| anyhow::anyhow!("--witness requires --witness-jwks (a URL or file path)"))?;
     if src.starts_with("http://") || src.starts_with("https://") {
+        warn_if_http(src);
         let client = reqwest::Client::new();
-        Ok(client
+        let response = client
             .get(src)
             .send()
             .await
-            .with_context(|| format!("Failed to fetch JWKS from {src}"))?
+            .with_context(|| format!("Failed to fetch JWKS from {src}"))?;
+        warn_if_downgraded_to_http(&response);
+        Ok(response
             .text()
-            .await?)
+            .await
+            .with_context(|| format!("Failed to read JWKS from {src}"))?)
     } else {
         fs::read_to_string(src).with_context(|| format!("Failed to read JWKS file: {src}"))
     }
@@ -2277,7 +2437,21 @@ fn verify_witness_receipt_jws(token: &str, jwks_json: &str) -> Result<(String, u
 
     let header: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0])?)
         .with_context(|| "Failed to decode JWS header")?;
-    let kid = header.get("kid").and_then(|k| k.as_str());
+    // L2: strict header checks. Raw Ed25519 verification makes classic
+    // alg-confusion (HS256/RS256) unexploitable, but a receipt that does not
+    // declare EdDSA, or carries no kid, is malformed — reject rather than guess.
+    let alg = header
+        .get("alg")
+        .and_then(|a| a.as_str())
+        .ok_or_else(|| anyhow::anyhow!("witness receipt header missing 'alg'"))?;
+    if alg != "EdDSA" {
+        anyhow::bail!("witness receipt 'alg' is '{alg}', expected 'EdDSA'");
+    }
+    let kid = header
+        .get("kid")
+        .and_then(|k| k.as_str())
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("witness receipt header missing 'kid'"))?;
 
     let jwks: serde_json::Value =
         serde_json::from_str(jwks_json).with_context(|| "Failed to parse JWKS")?;
@@ -2285,10 +2459,28 @@ fn verify_witness_receipt_jws(token: &str, jwks_json: &str) -> Result<(String, u
         .get("keys")
         .and_then(|k| k.as_array())
         .ok_or_else(|| anyhow::anyhow!("JWKS has no 'keys' array"))?;
+    // L2: exact kid match only — no first-key fallback when the kid is absent.
     let key = keys
         .iter()
-        .find(|k| kid.is_none() || k.get("kid").and_then(|v| v.as_str()) == kid)
+        .find(|k| k.get("kid").and_then(|v| v.as_str()) == Some(kid))
         .ok_or_else(|| anyhow::anyhow!("no JWKS key matches the receipt's kid"))?;
+    // L2: the matched JWK must actually be an Ed25519 key — anything else (an
+    // EC key, an RSA key, or a malformed entry) is rejected before its "x" is
+    // treated as 32 Ed25519 public-key bytes.
+    let kty = key
+        .get("kty")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("JWKS key missing 'kty'"))?;
+    if kty != "OKP" {
+        anyhow::bail!("JWKS key 'kty' is '{kty}', expected 'OKP'");
+    }
+    let crv = key
+        .get("crv")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("JWKS key missing 'crv'"))?;
+    if crv != "Ed25519" {
+        anyhow::bail!("JWKS key 'crv' is '{crv}', expected 'Ed25519'");
+    }
     let x = key
         .get("x")
         .and_then(|v| v.as_str())
@@ -2306,13 +2498,18 @@ fn verify_witness_receipt_jws(token: &str, jwks_json: &str) -> Result<(String, u
 
     let payload: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1])?)
         .with_context(|| "Failed to decode JWS payload")?;
-    // Defense-in-depth: reject a non-witness JWS (e.g. a verification receipt).
-    if let Some(typ) = payload.get("typ").and_then(|t| t.as_str()) {
-        if typ != "witness" {
-            anyhow::bail!("receipt 'typ' is '{typ}', expected 'witness'");
-        }
+    // L2: require the witness typ — a verification receipt (or anything else)
+    // must never be accepted where a witness receipt is expected.
+    let typ = payload
+        .get("typ")
+        .and_then(|t| t.as_str())
+        .ok_or_else(|| anyhow::anyhow!("witness receipt payload missing 'typ'"))?;
+    if typ != "witness" {
+        anyhow::bail!("receipt 'typ' is '{typ}', expected 'witness'");
     }
-    let body = payload.get("witness").unwrap_or(&payload);
+    let body = payload
+        .get("witness")
+        .ok_or_else(|| anyhow::anyhow!("witness receipt payload missing 'witness' body"))?;
     // Bind the receipt to a device: prefer the receipt body's device_pub, then
     // the JWS `sub`. The caller checks this equals the chain's signer.
     let device_pub = body
@@ -2471,6 +2668,7 @@ async fn handle_witness(args: WitnessCmd) -> Result<()> {
 
     match args.post.as_deref() {
         Some(url) => {
+            warn_if_http(url);
             let client = reqwest::Client::new();
             let response = client
                 .post(url)
@@ -2478,6 +2676,7 @@ async fn handle_witness(args: WitnessCmd) -> Result<()> {
                 .send()
                 .await
                 .with_context(|| format!("Failed to POST witness to {url}"))?;
+            warn_if_downgraded_to_http(&response);
             let status = response.status();
             let text = response.text().await?;
             if !status.is_success() {
@@ -2607,6 +2806,7 @@ async fn handle_emit_request(args: EmitRequestCmd) -> Result<()> {
 
     // If --post provided, POST it and handle response
     if let Some(post_url) = args.post {
+        warn_if_http(&post_url);
         let client = reqwest::Client::new();
         let response = client
             .post(&post_url)
@@ -2614,6 +2814,7 @@ async fn handle_emit_request(args: EmitRequestCmd) -> Result<()> {
             .send()
             .await
             .with_context(|| format!("Failed to POST to {}", post_url))?;
+        warn_if_downgraded_to_http(&response);
 
         let status = response.status();
         if status.is_success() {

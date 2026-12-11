@@ -102,7 +102,7 @@ fn large_input_streams_verifies_and_roundtrips() {
         .assert()
         .success();
 
-    // Round-trips exactly through unwrap.
+    // Round-trips exactly through unwrap (pinned to the expected signer, M1).
     let out = dir.path().join("recovered.bin");
     seal()
         .args([
@@ -110,6 +110,8 @@ fn large_input_streams_verifies_and_roundtrips() {
             archive.to_str().unwrap(),
             "--device-key",
             key.to_str().unwrap(),
+            "--device-pub",
+            &ed,
             "--out",
             out.to_str().unwrap(),
             "--unencrypted",
@@ -157,7 +159,8 @@ fn unwrap_failure_leaves_no_partial_output() {
         .success();
 
     // --out is an existing directory: decrypt + streamed write succeed, but the
-    // final rename (file over a directory) fails.
+    // final rename (file over a directory) fails. --allow-unpinned gets past the
+    // M1 pin gate so this test still reaches the rename it exists to exercise.
     let out_dir = dir.path().join("out_is_a_dir");
     fs::create_dir(&out_dir).unwrap();
     seal()
@@ -169,6 +172,7 @@ fn unwrap_failure_leaves_no_partial_output() {
             "--out",
             out_dir.to_str().unwrap(),
             "--unencrypted",
+            "--allow-unpinned",
         ])
         .assert()
         .failure();

@@ -318,7 +318,7 @@ pub fn hpke_seal_cek(
 }
 
 /// [`hpke_seal_cek`] with a caller-supplied RNG. Seed/test mode passes a
-/// deterministic RNG (see [`seeded_test_rng`]) so the ephemeral — and thus the
+/// deterministic RNG (see [`seeded_wrap_rng`]) so the ephemeral — and thus the
 /// whole archive — is byte-reproducible (M2). Production uses `OsRng`.
 pub fn hpke_seal_cek_with_rng<R: RngCore + CryptoRng>(
     rng: &mut R,
@@ -345,13 +345,33 @@ pub fn hpke_seal_cek_with_rng<R: RngCore + CryptoRng>(
 }
 
 /// A deterministic rand_core-0.6 CSPRNG for **seed/test mode only** (never
-/// production). Drives the CEK and HPKE ephemerals so a `--seed` wrap is
-/// byte-for-byte reproducible (M2). `rand_chacha` 0.3 matches hpke 0.12's
-/// rand_core generation.
-pub fn seeded_test_rng(seed: u64) -> rand_chacha::ChaCha20Rng {
-    let mut s = [0u8; 32];
-    s[..8].copy_from_slice(&seed.to_le_bytes());
-    rand_chacha::ChaCha20Rng::from_seed(s)
+/// production). Drives the CEK and HPKE ephemerals of a `--seed` wrap so the
+/// archive is byte-reproducible — and is **bound to the full input content AND
+/// the chunk size**: the ChaCha seed is `BLAKE3("sealedge/seeded-wrap-rng/v1" ‖
+/// seed ‖ chunk_size ‖ content_digest)` (H1). The two bindings close the
+/// same-seed collision cases that would otherwise be XChaCha20Poly1305
+/// two-time pads (the per-chunk nonce stream stays bound to the bare seed, so
+/// key material must differ whenever the plaintext-under-nonce-i can differ):
+/// - different content ⇒ different CEK/ephemeral (nonce reuse under different
+///   keys is safe);
+/// - same content, different chunk size ⇒ different CEK — chunk boundaries
+///   decide which plaintext bytes land under each per-index nonce, so two
+///   chunkings of one file must never share a key;
+/// - a reused HPKE ephemeral can then never wrap two different CEKs.
+///
+/// Same input + same chunk size + same seed still yields byte-identical output
+/// (M2). `rand_chacha` 0.3 matches hpke 0.12's rand_core generation.
+pub fn seeded_wrap_rng(
+    seed: u64,
+    chunk_size: u64,
+    content_digest: &[u8; 32],
+) -> rand_chacha::ChaCha20Rng {
+    let mut h = blake3::Hasher::new();
+    h.update(b"sealedge/seeded-wrap-rng/v1");
+    h.update(&seed.to_le_bytes());
+    h.update(&chunk_size.to_le_bytes());
+    h.update(content_digest);
+    rand_chacha::ChaCha20Rng::from_seed(h.finalize().into())
 }
 
 /// HPKE-open a wrapped CEK with the recipient's X25519 secret.
@@ -846,5 +866,67 @@ mod tests {
         let id2 = recipient_id(&kp.public_string()).unwrap();
         assert_eq!(id1, id2);
         assert!(id1.starts_with("b3:"));
+    }
+
+    // ─── H1: content-bound seeded_wrap_rng ────────────────────────────────────
+
+    /// Same seed + same chunk size + same content digest → identical RNG stream
+    /// (byte-reproducible archives, the M2 property the golden vectors rely on).
+    #[test]
+    fn test_seeded_wrap_rng_deterministic_for_same_input() {
+        let digest = [7u8; 32];
+        let mut a = seeded_wrap_rng(42, 1024, &digest);
+        let mut b = seeded_wrap_rng(42, 1024, &digest);
+        let mut buf_a = [0u8; 32];
+        let mut buf_b = [0u8; 32];
+        a.fill_bytes(&mut buf_a);
+        b.fill_bytes(&mut buf_b);
+        assert_eq!(buf_a, buf_b);
+    }
+
+    /// Same seed + DIFFERENT content → different key material. This is the H1
+    /// fix: two distinct inputs wrapped with the same `--seed` must never share
+    /// a CEK (or HPKE ephemeral), or the shared per-index nonce stream would be a
+    /// two-time pad across the two plaintexts.
+    #[test]
+    fn test_seeded_wrap_rng_differs_across_content() {
+        let mut a = seeded_wrap_rng(42, 1024, &[7u8; 32]);
+        let mut b = seeded_wrap_rng(42, 1024, &[8u8; 32]);
+        let mut buf_a = [0u8; 32];
+        let mut buf_b = [0u8; 32];
+        a.fill_bytes(&mut buf_a);
+        b.fill_bytes(&mut buf_b);
+        assert_ne!(buf_a, buf_b);
+    }
+
+    /// Different seed + same content → different key material (the seed still
+    /// matters; content binding must not collapse distinct seeds).
+    #[test]
+    fn test_seeded_wrap_rng_differs_across_seeds() {
+        let digest = [7u8; 32];
+        let mut a = seeded_wrap_rng(42, 1024, &digest);
+        let mut b = seeded_wrap_rng(43, 1024, &digest);
+        let mut buf_a = [0u8; 32];
+        let mut buf_b = [0u8; 32];
+        a.fill_bytes(&mut buf_a);
+        b.fill_bytes(&mut buf_b);
+        assert_ne!(buf_a, buf_b);
+    }
+
+    /// Same seed + same content + DIFFERENT chunk size → different key material.
+    /// Chunk boundaries decide which plaintext bytes land under each per-index
+    /// nonce; two chunkings of one file under one seed must never share a CEK,
+    /// or nonce i encrypts different byte ranges under the same keystream
+    /// (review finding 1: a two-time pad even with identical file content).
+    #[test]
+    fn test_seeded_wrap_rng_differs_across_chunk_sizes() {
+        let digest = [7u8; 32];
+        let mut a = seeded_wrap_rng(42, 100, &digest);
+        let mut b = seeded_wrap_rng(42, 200, &digest);
+        let mut buf_a = [0u8; 32];
+        let mut buf_b = [0u8; 32];
+        a.fill_bytes(&mut buf_a);
+        b.fill_bytes(&mut buf_b);
+        assert_ne!(buf_a, buf_b);
     }
 }

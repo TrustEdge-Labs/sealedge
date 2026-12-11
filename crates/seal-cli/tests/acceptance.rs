@@ -764,6 +764,7 @@ fn run_unwrap(
             "--out",
             output.to_str().unwrap(),
             "--unencrypted",
+            "--allow-unpinned",
         ])
         .assert()
 }

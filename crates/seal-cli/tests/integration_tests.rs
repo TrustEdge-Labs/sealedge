@@ -911,3 +911,57 @@ fn test_emit_request_http_error_handling() {
     // Verify the JSON file was still created despite POST failure
     assert!(output_json.exists());
 }
+
+/// L4: non-finite float arguments (NaN/∞) must be rejected at wrap time, before
+/// any output exists — they have no JSON representation and would corrupt the
+/// manifest. clap parses "NaN"/"inf" as f64 successfully, so this must be caught
+/// by the wrap-time validation.
+#[test]
+fn test_wrap_rejects_non_finite_floats() {
+    let temp_dir = TempDir::new().unwrap();
+    let temp_path = temp_dir.path();
+
+    let input_file = temp_path.join("input.bin");
+    fs::write(&input_file, b"payload for float validation").unwrap();
+    let key_file = temp_path.join("device.key");
+
+    let mut keygen = Command::cargo_bin("seal").unwrap();
+    keygen
+        .args([
+            "keygen",
+            "--unencrypted",
+            "--out-key",
+            key_file.to_str().unwrap(),
+            "--out-pub",
+            temp_path.join("device.pub").to_str().unwrap(),
+        ])
+        .current_dir(temp_path)
+        .assert()
+        .success();
+
+    for bad in ["NaN", "inf", "-inf"] {
+        let output_archive = temp_path.join(format!("out-{bad}.seal"));
+        let mut cmd = Command::cargo_bin("seal").unwrap();
+        cmd.arg("wrap")
+            .arg("--in")
+            .arg(&input_file)
+            .arg("--out")
+            .arg(&output_archive)
+            // The = form keeps clap from parsing a negative value ("-inf") as a flag.
+            .arg(format!("--chunk-seconds={bad}"))
+            .arg("--device-key")
+            .arg(&key_file)
+            .arg("--unencrypted")
+            .current_dir(temp_path);
+
+        cmd.assert()
+            .failure()
+            .stderr(predicate::str::contains("finite"));
+
+        // Fail-closed: no partial archive directory is left behind.
+        assert!(
+            !output_archive.exists(),
+            "no output may be created for a non-finite {bad}"
+        );
+    }
+}
