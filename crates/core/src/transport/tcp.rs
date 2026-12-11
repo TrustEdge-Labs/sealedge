@@ -138,10 +138,12 @@ impl Transport for TcpTransport {
             );
         }
 
-        // Send through the framed transport (automatically handles length prefix)
+        // Send through the framed transport (automatically handles length prefix).
+        // Note: tokio-util 0.7.20 has Encoder impls for both Bytes and BytesMut,
+        // so a bare `.into()` has no unique target type (E0283) — be explicit.
         let serialized_len = serialized.len();
         framed
-            .send(serialized.into())
+            .send(bytes::Bytes::from(serialized))
             .await
             .context("Failed to send chunk")?;
 
