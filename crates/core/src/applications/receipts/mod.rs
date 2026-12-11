@@ -14,7 +14,7 @@
 //!
 //! > **Status: unstable / pre-P0 — not production-ready.** Receipt *contents*
 //! > (amounts, `prev_envelope_hash` links, origin-ness) are not verifiable by a
-//! > public verifier, and [`verify_signature_chain`] checks only signatures plus a
+//! > public verifier, and [`signature_continuity_screen`] checks only signatures plus a
 //! > *malleable* issuer/beneficiary continuity heuristic — not receipt-chain
 //! > integrity. Read its docs before relying on any result here.
 //!
@@ -300,7 +300,8 @@ pub fn extract_receipt(
     Ok(receipt)
 }
 
-/// Verify per-envelope signatures and issuer→beneficiary continuity across a chain.
+/// Screen a chain for per-envelope signature validity and issuer→beneficiary
+/// continuity. The name is deliberate: this is a SCREEN, not verification.
 ///
 /// **Unstable, pre-P0 — this is NOT full receipt-chain verification, and a `true`
 /// result must not be read as "receipt chain integrity verified."** It returns
@@ -334,7 +335,7 @@ pub fn extract_receipt(
 ///
 /// # Returns
 /// `true` iff (1) and (2) above hold for every link; `false` otherwise (incl. empty).
-pub fn verify_signature_chain(envelopes: &[Envelope]) -> bool {
+pub fn signature_continuity_screen(envelopes: &[Envelope]) -> bool {
     if envelopes.is_empty() {
         return false;
     }
@@ -371,7 +372,7 @@ pub fn verify_signature_chain(envelopes: &[Envelope]) -> bool {
 
 /// Fully verify a receipt chain using each envelope's beneficiary decryption key.
 ///
-/// Unlike [`verify_signature_chain`] (signatures + a malleable continuity heuristic
+/// Unlike [`signature_continuity_screen`] (signatures + a malleable continuity heuristic
 /// only), this unseals every envelope and checks the receipt-level invariants a
 /// public verifier cannot:
 /// - **Hash links** — receipt `i`'s `prev_envelope_hash` equals the actual
@@ -590,10 +591,10 @@ mod tests {
             .expect("Failed to assign receipt");
 
         let chain = vec![envelope1, envelope2];
-        assert!(verify_signature_chain(&chain));
+        assert!(signature_continuity_screen(&chain));
 
         // Test empty chain
-        assert!(!verify_signature_chain(&[]));
+        assert!(!signature_continuity_screen(&[]));
     }
 
     #[test]
@@ -626,7 +627,7 @@ mod tests {
             assign_receipt(&origin_a, &bob, &charlie.verifying_key(), None).unwrap();
 
         // Signature-only continuity would pass (issuer/beneficiary still line up)…
-        assert!(verify_signature_chain(&[
+        assert!(signature_continuity_screen(&[
             origin_b.clone(),
             assign_from_a.clone()
         ]));
@@ -696,7 +697,7 @@ mod tests {
 
         // Public signature-only continuity is fooled (parties and signatures are
         // genuine, and it can't read the encrypted amount)…
-        assert!(verify_signature_chain(&[e1.clone(), e2.clone()]));
+        assert!(signature_continuity_screen(&[e1.clone(), e2.clone()]));
         // …but the keyed verifier decrypts and rejects the amount discontinuity.
         let err = verify_receipt_chain_with_keys(&[e1, e2], &[&bob, &charlie])
             .unwrap_err()
@@ -843,7 +844,7 @@ mod tests {
 
         // Verify chain integrity
         let chain = vec![envelope1, envelope2];
-        assert!(verify_signature_chain(&chain));
+        assert!(signature_continuity_screen(&chain));
     }
 
     #[test]
@@ -1000,7 +1001,7 @@ mod tests {
         // Verify the complete chain
         let chain = vec![envelope1, envelope2, envelope3, envelope4];
         assert!(
-            verify_signature_chain(&chain),
+            signature_continuity_screen(&chain),
             "Complete chain should be valid"
         );
     }
@@ -1448,35 +1449,35 @@ mod tests {
         // Legitimate chain should verify
         let legitimate_chain = vec![envelope1.clone(), envelope2.clone(), envelope3.clone()];
         assert!(
-            verify_signature_chain(&legitimate_chain),
+            signature_continuity_screen(&legitimate_chain),
             "Legitimate chain should verify"
         );
 
         // Test broken chain (missing middle envelope)
         let broken_chain = vec![envelope1.clone(), envelope3.clone()];
         assert!(
-            !verify_signature_chain(&broken_chain),
+            !signature_continuity_screen(&broken_chain),
             "Broken chain should not verify"
         );
 
         // Test out-of-order chain
         let out_of_order_chain = vec![envelope2.clone(), envelope1.clone(), envelope3.clone()];
         assert!(
-            !verify_signature_chain(&out_of_order_chain),
+            !signature_continuity_screen(&out_of_order_chain),
             "Out-of-order chain should not verify"
         );
 
         // Test chain with duplicate envelope
         let duplicate_chain = vec![envelope1.clone(), envelope2.clone(), envelope2.clone()];
         assert!(
-            !verify_signature_chain(&duplicate_chain),
+            !signature_continuity_screen(&duplicate_chain),
             "Chain with duplicates should not verify"
         );
 
         // Test single envelope (should verify as valid chain of length 1)
         let single_chain = vec![envelope1.clone()];
         assert!(
-            verify_signature_chain(&single_chain),
+            signature_continuity_screen(&single_chain),
             "Single envelope should verify as valid chain"
         );
     }

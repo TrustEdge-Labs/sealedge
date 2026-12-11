@@ -485,11 +485,13 @@ seal verify-chronicle ./chronicle/ --device-pub "$(grep '^ed25519:' device.pub)"
 Decrypt a .seal archive and recover the original data. **Any recipient** of the
 archive decrypts with its own key bundle (the device owner, or an auditor added
 via `--recipient` at wrap time). The signature is always verified against the
-manifest's embedded `device.public_key`; `--device-pub` optionally pins which
-signer you expect.
+manifest's embedded `device.public_key`; `--device-pub` **pins which signer you
+expect and is required by default** — without a pin, the signature check proves
+only that the manifest is internally consistent (anyone can self-sign a
+manifest). `--allow-unpinned` proceeds without a pin, with a loud warning.
 
 ```bash
-seal unwrap <ARCHIVE> --device-key <KEY_PATH> --out <OUTPUT> [--device-pub <KEY>] [--unencrypted]
+seal unwrap <ARCHIVE> --device-key <KEY_PATH> --out <OUTPUT> (--device-pub <KEY> | --allow-unpinned) [--unencrypted]
 ```
 
 | Argument | Description |
@@ -497,21 +499,23 @@ seal unwrap <ARCHIVE> --device-key <KEY_PATH> --out <OUTPUT> [--device-pub <KEY>
 | `<ARCHIVE>` | Path to .seal archive directory |
 | `--device-key <PATH>` | Path to the recipient's own key bundle (device owner or auditor) |
 | `--out <PATH>` | Output path for recovered data |
-| `--device-pub <KEY>` | Optional expected signer (`ed25519:<base64>`); fails if it differs from the manifest's signer |
+| `--device-pub <KEY>` | Expected signer (`ed25519:<base64>`); required unless `--allow-unpinned`; fails closed if it differs from the manifest's signer |
+| `--allow-unpinned` | Proceed without pinning the signer (authenticity NOT established; loud warning) |
 | `--unencrypted` | Read a plaintext key bundle without a passphrase prompt (CI/automation only) |
 
 ```bash
-# Recover data from an archive (passphrase prompted if the key bundle is encrypted)
-seal unwrap recording.seal --device-key device.key --out recovered.bin
-
-# Recover and pin the expected signer
+# Recover data from an archive, pinned to the expected signer
+# (passphrase prompted if the key bundle is encrypted)
 seal unwrap recording.seal \
   --device-key device.key \
   --device-pub "$(grep '^ed25519:' device.pub)" \
   --out recovered.bin
 
+# Recover without a pin (authenticity NOT established; loud warning)
+seal unwrap recording.seal --device-key device.key --allow-unpinned --out recovered.bin
+
 # Recover with an unencrypted key bundle (CI)
-seal unwrap recording.seal --device-key device.key --out recovered.bin --unencrypted
+seal unwrap recording.seal --device-key device.key --allow-unpinned --out recovered.bin --unencrypted
 ```
 
 ### seal emit-request - Submit for Verification
@@ -702,8 +706,8 @@ seal wrap --sign-only --in encrypted.trst --out archived.seal --device-key devic
 # Verify archive integrity
 seal verify archived.seal --device-pub "$(grep '^ed25519:' device.pub)"
 
-# Recover the envelope, then decrypt it
-seal unwrap archived.seal --device-key device.key --out encrypted.trst
+# Recover the envelope, then decrypt it (pinned to the expected signer)
+seal unwrap archived.seal --device-key device.key --device-pub "$(grep '^ed25519:' device.pub)" --out encrypted.trst
 sealedge --decrypt --input encrypted.trst --out recovered.pdf --key-hex $(cat secret.key)
 ```
 

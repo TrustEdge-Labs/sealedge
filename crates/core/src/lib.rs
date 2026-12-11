@@ -181,7 +181,7 @@ pub use format::*;
 pub use hybrid::{open_envelope, seal_for_recipient, HybridEncryptionError, SymmetricKey};
 pub use keywrap::{
     cek_wrap_info, chunk_aad_v2, hpke_open_cek, hpke_seal_cek, hpke_seal_cek_with_rng, open_secret,
-    parse_x25519_public, recipient_id, seal_secret, seeded_test_rng, ContentKey, DeviceBundle,
+    parse_x25519_public, recipient_id, seal_secret, seeded_wrap_rng, ContentKey, DeviceBundle,
     KeyAgreementKeypair, CONTENT_AEAD_ID, HPKE_AEAD_ID, HPKE_KDF_ID, HPKE_KEM_ID,
     SEALED_SECRET_HEADER_V1,
 };
@@ -201,8 +201,8 @@ pub use sealedge_types::{DateTime, Utc, Uuid};
 
 // Receipt system re-exports (Layer 4 applications)
 pub use applications::receipts::{
-    assign_receipt, create_receipt, extract_receipt, verify_receipt_chain_with_keys,
-    verify_signature_chain, OwnershipReceipt,
+    assign_receipt, create_receipt, extract_receipt, signature_continuity_screen,
+    verify_receipt_chain_with_keys, OwnershipReceipt,
 };
 
 // Attestation system re-exports (Layer 4 applications)

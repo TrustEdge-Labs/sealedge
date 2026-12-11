@@ -207,10 +207,24 @@ pub async fn verify_attestation_handler(
             // Signature valid — build JWS receipt
             let verification_id = format!("va_{}", uuid::Uuid::new_v4().simple());
 
-            let manifest_digest = {
-                let canonical = attestation.canonical_bytes().unwrap_or_default();
-                let hash = sealedge_core::chain::segment_hash(&canonical);
-                format!("b3:{}", BASE64.encode(hash))
+            let manifest_digest = match attestation.canonical_bytes() {
+                Ok(canonical) => {
+                    let hash = sealedge_core::chain::segment_hash(&canonical);
+                    format!("b3:{}", BASE64.encode(hash))
+                }
+                // L1: never issue a receipt whose digest was computed over
+                // fallback bytes — a canonicalization failure is a hard error,
+                // not a silent digest-of-nothing.
+                Err(e) => {
+                    warn!("Attestation canonicalization failed: {}", e);
+                    return Err((
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ValidationError::new(
+                            "receipt_error",
+                            "Failed to canonicalize attestation for the receipt digest",
+                        )),
+                    ));
+                }
             };
 
             let now_rfc3339 = Utc::now().to_rfc3339();

@@ -228,8 +228,9 @@ cargo run -p sealedge-seal-cli -- wrap --profile sensor --in data.csv --out arch
 # Verify archive locally (public-key only; use the ed25519 line from device.pub)
 cargo run -p sealedge-seal-cli -- verify archive.seal --device-pub "ed25519:..."
 
-# Decrypt and recover original data (any recipient uses its OWN key bundle)
-cargo run -p sealedge-seal-cli -- unwrap archive.seal --device-key device.key --out recovered.bin
+# Decrypt and recover original data (any recipient uses its OWN key bundle;
+# the signer must be pinned — use the ed25519 line from the signer's .pub)
+cargo run -p sealedge-seal-cli -- unwrap archive.seal --device-key device.key --device-pub "$(head -n 1 device.pub)" --out recovered.bin
 
 # Sign with YubiKey hardware (requires yubikey feature; --sign-only only)
 cargo run -p sealedge-seal-cli --features yubikey -- wrap --backend yubikey --sign-only --in data.bin --out archive.seal --device-key device.key

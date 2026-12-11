@@ -92,8 +92,8 @@ decrypts with its own key bundle.
   --device-key cam.key \
   --recipient "$(grep '^x25519:' auditor.pub)"
 
-# The auditor decrypts with their OWN key bundle
-./target/release/seal unwrap shared.seal --device-key auditor.key --out recovered.txt
+# The auditor decrypts with their OWN key bundle, pinned to the expected signer
+./target/release/seal unwrap shared.seal --device-key auditor.key --device-pub "$(grep '^ed25519:' cam.pub)" --out recovered.txt
 ```
 
 ## Large File Chunked Archival
@@ -128,13 +128,13 @@ Encrypted archives are recovered with `seal unwrap` using a recipient's key
 bundle; the signature is verified against the manifest's embedded signing key.
 
 ```bash
-# Recover the original bytes (any recipient uses its own key bundle)
-./target/release/seal unwrap court_evidence.seal --device-key cam.key --out recovered.bin
+# Recover the original bytes (any recipient uses its own key bundle; pin the signer)
+./target/release/seal unwrap court_evidence.seal --device-key cam.key --device-pub "$(grep '^ed25519:' cam.pub)" --out recovered.bin
 
-# Optionally pin the expected signer
+# Or proceed without a pin (authenticity NOT established; loud warning)
 ./target/release/seal unwrap court_evidence.seal \
   --device-key cam.key \
-  --device-pub "$(grep '^ed25519:' cam.pub)" \
+  --allow-unpinned \
   --out recovered.bin
 ```
 

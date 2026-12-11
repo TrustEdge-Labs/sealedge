@@ -29,7 +29,7 @@ bind `beneficiary_key_bytes`.
 
 `beneficiary_key_bytes` is malleable: take any public envelope (Alice→Bob), rewrite
 its beneficiary to an attacker key, and `verify()` still returns `true`. This makes
-`verify_signature_chain`'s issuer→beneficiary continuity check graftable. (The keyed
+`signature_continuity_screen`'s issuer→beneficiary continuity check graftable. (The keyed
 `verify_receipt_chain_with_keys` already mitigates this for verifiers holding the
 decryption keys, via `prev_envelope_hash == prev.hash()` where `hash()` covers the
 whole envelope — but a *public* verifier, and `verify()` itself, cannot detect it.)
@@ -131,7 +131,7 @@ unless it explicitly opts into a legacy read path. Pin this:
 - **Keyed receipt verification (`verify_receipt_chain_with_keys`):** MAY use the
   legacy opt-in to accept v2 predecessors, with the documented caveat that v2
   metadata is unauthenticated (the hash-link still binds the predecessor's bytes).
-- **Public `verify_signature_chain` and bare `Envelope::verify()`:** MUST NEVER use
+- **Public `signature_continuity_screen` and bare `Envelope::verify()`:** MUST NEVER use
   the legacy opt-in.
 - **Opt-in shape:** a distinct, explicit parameter/type (e.g. an
   `AllowLegacyV2`/`VerifyPolicy` argument), **not** a mutable global or default, and
