@@ -7,7 +7,7 @@
 //
 
 use aes_gcm::{
-    aead::{rand_core::RngCore, Aead, AeadCore, KeyInit, OsRng},
+    aead::{Aead, Generate, KeyInit, Nonce},
     Aes256Gcm, Key,
 };
 use base64::{engine::general_purpose, Engine as _};
@@ -82,14 +82,14 @@ impl EncryptedData {
 // Generate a random 256-bit key for AES-256-GCM
 #[wasm_bindgen]
 pub fn generate_key() -> String {
-    let key = Aes256Gcm::generate_key(&mut OsRng);
+    let key = Key::<Aes256Gcm>::generate();
     general_purpose::STANDARD.encode(&key[..])
 }
 
 // Generate a random nonce for AES-256-GCM
 #[wasm_bindgen]
 pub fn generate_nonce() -> String {
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let nonce = Nonce::<Aes256Gcm>::generate();
     general_purpose::STANDARD.encode(&nonce[..])
 }
 
@@ -136,7 +136,7 @@ pub fn encrypt(
             .map_err(|_| JsValue::from_str("Nonce conversion failed"))?;
         nonce_array.into()
     } else {
-        Aes256Gcm::generate_nonce(&mut OsRng)
+        Nonce::<Aes256Gcm>::generate()
     };
 
     // Encrypt the data
@@ -217,7 +217,7 @@ pub fn encrypt_simple(data: &str, key_b64: &str) -> Result<EncryptedData, JsValu
 #[wasm_bindgen]
 pub fn generate_random_bytes(length: usize) -> String {
     let mut bytes = vec![0u8; length];
-    OsRng.fill_bytes(&mut bytes);
+    getrandom_v04::fill(&mut bytes).expect("OS entropy source failed");
     general_purpose::STANDARD.encode(&bytes)
 }
 
@@ -254,7 +254,7 @@ fn encrypt_native(data: &str, key_b64: &str) -> Result<EncryptedData, String> {
         .map_err(|_| "Key conversion failed".to_string())?;
     let key: Key<Aes256Gcm> = key_array.into();
     let cipher = Aes256Gcm::new(&key);
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let nonce = Nonce::<Aes256Gcm>::generate();
     let ciphertext = cipher
         .encrypt(&nonce, data.as_bytes())
         .map_err(|e| format!("Encryption failed: {}", e))?;

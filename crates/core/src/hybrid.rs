@@ -169,7 +169,7 @@ fn encrypt_symmetric(
     data: &[u8],
     key: &SymmetricKey,
 ) -> Result<EncryptedData, HybridEncryptionError> {
-    use aes_gcm::{AeadInPlace, Aes256Gcm, KeyInit};
+    use aes_gcm::{aead::AeadInOut, Aes256Gcm, KeyInit};
     use rand_core::Rng;
 
     use crate::crypto::os_rng;
@@ -201,7 +201,7 @@ fn decrypt_symmetric(
     encrypted: &EncryptedData,
     key: &SymmetricKey,
 ) -> Result<Vec<u8>, HybridEncryptionError> {
-    use aes_gcm::{AeadInPlace, Aes256Gcm, KeyInit};
+    use aes_gcm::{aead::AeadInOut, Aes256Gcm, KeyInit};
 
     let cipher = Aes256Gcm::new_from_slice(key.as_bytes()).map_err(|e| {
         HybridEncryptionError::DecryptionFailed(format!("Failed to create cipher: {}", e))

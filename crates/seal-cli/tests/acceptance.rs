@@ -14,6 +14,7 @@ use assert_cmd::prelude::*;
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use p256::ecdsa::signature::Signer as P256Signer;
+use p256::elliptic_curve::Generate as _;
 use predicates::str::contains;
 use sealedge_core::TrstManifest;
 use std::fs;
@@ -976,7 +977,7 @@ fn resign_manifest_p256(
 ) {
     // Update public key in manifest device info BEFORE computing canonical bytes
     let verifying_key = signing_key.verifying_key();
-    let pub_bytes = verifying_key.to_encoded_point(false);
+    let pub_bytes = verifying_key.to_sec1_point(false);
     manifest.device.public_key = format!("ecdsa-p256:{}", b64_std(pub_bytes.as_bytes()));
 
     // Clear existing signature for canonical serialization
@@ -1014,7 +1015,7 @@ fn acceptance_verify_ecdsa_p256() {
     let mut manifest: TrstManifest = serde_json::from_str(&manifest_json).unwrap();
 
     // Generate a new P-256 signing key
-    let p256_signing_key = p256::ecdsa::SigningKey::random(&mut rand_core06::OsRng);
+    let p256_signing_key = p256::ecdsa::SigningKey::generate_from_rng(&mut sealedge_core::os_rng());
 
     // Replace the manifest signature with P-256 (also updates manifest.device.public_key)
     resign_manifest_p256(&archive, &p256_signing_key, &mut manifest);
@@ -1116,13 +1117,13 @@ fn acceptance_verify_ecdsa_p256_wrong_key() {
     let mut manifest: TrstManifest = serde_json::from_str(&manifest_json).unwrap();
 
     // Sign with one P-256 key
-    let p256_signing_key = p256::ecdsa::SigningKey::random(&mut rand_core06::OsRng);
+    let p256_signing_key = p256::ecdsa::SigningKey::generate_from_rng(&mut sealedge_core::os_rng());
     resign_manifest_p256(&archive, &p256_signing_key, &mut manifest);
 
     // Verify with a different (wrong) P-256 public key
-    let wrong_key = p256::ecdsa::SigningKey::random(&mut rand_core06::OsRng);
+    let wrong_key = p256::ecdsa::SigningKey::generate_from_rng(&mut sealedge_core::os_rng());
     let wrong_verifying_key = wrong_key.verifying_key();
-    let wrong_pub_bytes = wrong_verifying_key.to_encoded_point(false);
+    let wrong_pub_bytes = wrong_verifying_key.to_sec1_point(false);
     let wrong_pub_str = format!("ecdsa-p256:{}", b64_std(wrong_pub_bytes.as_bytes()));
 
     run_verify(&tempdir, &archive, &wrong_pub_str)

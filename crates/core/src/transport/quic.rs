@@ -31,6 +31,16 @@ pub struct QuicTransport {
     recv_stream: Option<RecvStream>,
 }
 
+/// Explicit TLS CryptoProvider (aws-lc-rs).
+///
+/// rustls 0.23.49 deprecated the implicit process-default `Config::builder()`
+/// in favor of explicit provider selection; this pins the provider (and, via
+/// `with_safe_default_protocol_versions`, the protocol versions) so behavior
+/// is identical to the old default path.
+fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
 impl QuicTransport {
     /// Create a new QUIC transport with the given configuration.
     pub fn new(config: TransportConfig) -> Result<Self> {
@@ -93,7 +103,8 @@ impl QuicTransport {
         {
             let mut root_store = RootCertStore::empty();
             root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            Ok(rustls::ClientConfig::builder()
+            Ok(rustls::ClientConfig::builder_with_provider(tls_provider())
+                .with_safe_default_protocol_versions()?
                 .with_root_certificates(root_store)
                 .with_no_client_auth())
         }
@@ -102,7 +113,8 @@ impl QuicTransport {
             // WARNING: This disables TLS certificate verification.
             // Only use for local development and testing.
             // Never enable insecure-tls in production builds.
-            Ok(rustls::ClientConfig::builder()
+            Ok(rustls::ClientConfig::builder_with_provider(tls_provider())
+                .with_safe_default_protocol_versions()?
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
                 .with_no_client_auth())
@@ -133,7 +145,8 @@ impl QuicTransport {
             Arc::new(HardwareBackedVerifier::new(trusted_certificates))
         };
 
-        let crypto = rustls::ClientConfig::builder()
+        let crypto = rustls::ClientConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()?
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
@@ -538,6 +551,7 @@ impl<T> Pipe<T> for T {
 
 #[cfg(test)]
 mod tests {
+    use super::tls_provider;
     use super::*;
     use crate::transport::TransportConfig;
     use rustls::client::danger::ServerCertVerifier;
@@ -627,14 +641,18 @@ mod tests {
             rustls::pki_types::PrivatePkcs8KeyDer::from(rcgen_cert.key_pair.serialize_der());
 
         // Build a server TLS config using this cert
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()
+            .expect("aws-lc-rs supports the safe default protocol versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der.clone()], key_der.into())
             .expect("server config must be valid");
 
         // Build a client TLS config using HardwareBackedVerifier with this cert as trusted
         let verifier = Arc::new(HardwareBackedVerifier::new(vec![cert_der.to_vec()]));
-        let client_config = rustls::ClientConfig::builder()
+        let client_config = rustls::ClientConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()
+            .expect("aws-lc-rs supports the safe default protocol versions")
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
@@ -887,7 +905,9 @@ mod tests {
         let verifier = Arc::new(HardwareBackedVerifier::new(
             vec![attacker_cert_der.to_vec()],
         ));
-        let client_tls = rustls::ClientConfig::builder()
+        let client_tls = rustls::ClientConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()
+            .expect("aws-lc-rs supports the safe default protocol versions")
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
@@ -957,7 +977,9 @@ mod tests {
 
         // Create client that trusts the SAME cert the server uses
         let verifier = Arc::new(HardwareBackedVerifier::new(vec![cert_der.to_vec()]));
-        let client_tls = rustls::ClientConfig::builder()
+        let client_tls = rustls::ClientConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()
+            .expect("aws-lc-rs supports the safe default protocol versions")
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();

@@ -65,7 +65,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     // It is never derived from the signing key; it is HPKE-wrapped to recipients
     // (below). The chunk AAD binds every ciphertext to the full signing identity.
     let cek = ContentKey::generate();
-    let chunk_key = Key::from_slice(cek.as_bytes());
+    // Borrowed key view into the zeroize-on-drop ContentKey (no owned copy).
+    let chunk_key: &Key = cek.as_bytes().into();
     let chunk_aad = chunk_aad_v2(&signing_public_key, profile, &started_at);
 
     // Process chunks

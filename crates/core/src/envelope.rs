@@ -335,7 +335,7 @@ impl Envelope {
         is_last_chunk: bool,
         metadata: &EnvelopeMetadata,
     ) -> Result<NetworkChunk> {
-        use aes_gcm::{AeadInPlace, Aes256Gcm, KeyInit};
+        use aes_gcm::{aead::AeadInOut, Aes256Gcm, KeyInit};
 
         // Guard: only 3 bytes of the u32 are used in the nonce (bytes 8..11),
         // so chunk index must fit in 24 bits.
@@ -479,7 +479,7 @@ impl Envelope {
         nonce_prefix: &[u8; 8],
         is_last_chunk: bool,
     ) -> Result<Vec<u8>> {
-        use aes_gcm::{AeadInPlace, Aes256Gcm, KeyInit};
+        use aes_gcm::{aead::AeadInOut, Aes256Gcm, KeyInit};
 
         // Deserialize the signed manifest to get chunk metadata
         let signed_manifest: SignedManifest = bincode::deserialize(&chunk.manifest)

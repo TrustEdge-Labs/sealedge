@@ -7,7 +7,7 @@
 //
 
 use aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce as AesGcmNonce};
+use aes_gcm::{aead::Nonce as AesGcmNonce, Aes256Gcm};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chacha20poly1305::XChaCha20Poly1305;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -181,9 +181,9 @@ impl DeviceKeypair {
             .map_err(|e| CryptoError::EncryptionFailed(format!("AES key init: {e}")))?;
         derived_key.zeroize();
 
-        let nonce = AesGcmNonce::from_slice(&nonce_bytes);
+        let nonce = AesGcmNonce::<Aes256Gcm>::from(nonce_bytes);
         let ciphertext = cipher
-            .encrypt(nonce, self.secret.as_ref())
+            .encrypt(&nonce, self.secret.as_ref())
             .map_err(|e| CryptoError::EncryptionFailed(format!("AES-GCM encrypt: {e}")))?;
 
         // Build output: header\nJSON-metadata\nciphertext
@@ -291,9 +291,12 @@ impl DeviceKeypair {
             .map_err(|e| CryptoError::EncryptionFailed(format!("AES key init: {e}")))?;
         derived_key.zeroize();
 
-        let nonce = AesGcmNonce::from_slice(&nonce_bytes);
+        let nonce_bytes: [u8; 12] = nonce_bytes
+            .try_into()
+            .map_err(|_| CryptoError::InvalidKeyFormat("Nonce must be 12 bytes".into()))?;
+        let nonce = AesGcmNonce::<Aes256Gcm>::from(nonce_bytes);
         // Zeroizing: wipe the decrypted raw private key from the heap on drop.
-        let plaintext = Zeroizing::new(cipher.decrypt(nonce, ciphertext).map_err(|_| {
+        let plaintext = Zeroizing::new(cipher.decrypt(&nonce, ciphertext).map_err(|_| {
             CryptoError::DecryptionFailed("Wrong passphrase or corrupted key file".into())
         })?);
 
@@ -614,7 +617,9 @@ mod tests {
     #[test]
     fn test_aead_encrypt_decrypt_round_trip() {
         // Generate key and nonce
-        let key = XChaCha20Poly1305::generate_key(&mut rand_core06::OsRng);
+        use chacha20poly1305::aead::Generate as _;
+        let key =
+            chacha20poly1305::aead::Key::<XChaCha20Poly1305>::generate_from_rng(&mut os_rng());
         let nonce = generate_nonce24();
 
         // Test data
@@ -704,8 +709,9 @@ mod tests {
     #[test]
     fn test_ecdsa_p256_sign_verify_round_trip() {
         use p256::ecdsa::{signature::Signer as _, SigningKey as P256SigningKey};
+        use p256::elliptic_curve::Generate as _;
 
-        let signing_key = P256SigningKey::random(&mut rand_core06::OsRng);
+        let signing_key = P256SigningKey::generate_from_rng(&mut os_rng());
         let verifying_key = signing_key.verifying_key();
 
         let canonical_bytes = b"test canonical bytes for p256 signing";
@@ -716,7 +722,7 @@ mod tests {
         let sig_str = format!("ecdsa-p256:{}", BASE64.encode(sig_der.as_bytes()));
 
         // Format public key as SEC1 uncompressed bytes
-        let pub_bytes = verifying_key.to_encoded_point(false);
+        let pub_bytes = verifying_key.to_sec1_point(false);
         let pub_str = format!("ecdsa-p256:{}", BASE64.encode(pub_bytes.as_bytes()));
 
         let result = verify_manifest(&pub_str, canonical_bytes, &sig_str).unwrap();
@@ -726,8 +732,9 @@ mod tests {
     #[test]
     fn test_ecdsa_p256_wrong_data() {
         use p256::ecdsa::{signature::Signer as _, SigningKey as P256SigningKey};
+        use p256::elliptic_curve::Generate as _;
 
-        let signing_key = P256SigningKey::random(&mut rand_core06::OsRng);
+        let signing_key = P256SigningKey::generate_from_rng(&mut os_rng());
         let verifying_key = signing_key.verifying_key();
 
         let canonical_bytes = b"original data";
@@ -737,7 +744,7 @@ mod tests {
         let sig_der = signature.to_der();
         let sig_str = format!("ecdsa-p256:{}", BASE64.encode(sig_der.as_bytes()));
 
-        let pub_bytes = verifying_key.to_encoded_point(false);
+        let pub_bytes = verifying_key.to_sec1_point(false);
         let pub_str = format!("ecdsa-p256:{}", BASE64.encode(pub_bytes.as_bytes()));
 
         // Verify against wrong data should return Ok(false)
@@ -813,8 +820,8 @@ mod tests {
     fn test_encrypted_key_rejects_low_iterations() {
         // Build a synthetic key file with below-minimum iterations.
         // We manually construct the file format to bypass export_secret_encrypted.
-        use aes_gcm::aead::Aead;
-        use aes_gcm::{Aes256Gcm, KeyInit, Nonce as AesGcmNonce};
+        use aes_gcm::aead::{Aead, Nonce as AesGcmNonce};
+        use aes_gcm::{Aes256Gcm, KeyInit};
         use pbkdf2::pbkdf2_hmac;
         use sha2::Sha256;
 
@@ -833,8 +840,8 @@ mod tests {
         );
 
         let cipher = Aes256Gcm::new_from_slice(&derived_key).unwrap();
-        let nonce = AesGcmNonce::from_slice(&nonce_bytes);
-        let ciphertext = cipher.encrypt(nonce, plaintext.as_ref()).unwrap();
+        let nonce = AesGcmNonce::<Aes256Gcm>::from(nonce_bytes);
+        let ciphertext = cipher.encrypt(&nonce, plaintext.as_ref()).unwrap();
 
         let meta = serde_json::json!({
             "salt": BASE64.encode(salt),

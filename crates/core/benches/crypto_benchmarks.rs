@@ -27,16 +27,16 @@ fn generate_test_data(size: usize) -> Vec<u8> {
 /// Benchmark AES-256-GCM encryption throughput
 fn bench_aes_gcm_encryption(c: &mut Criterion) {
     use aes_gcm::{
-        aead::{Aead, AeadCore, OsRng},
+        aead::{Aead, Generate, Nonce},
         Aes256Gcm, KeyInit,
     };
-    use rand_core06::RngCore;
+    use rand_core::Rng;
 
     let mut group = c.benchmark_group("aes_gcm_encryption");
 
     // Generate a consistent key for benchmarking
     let mut key_bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut key_bytes);
+    sealedge_core::os_rng().fill_bytes(&mut key_bytes);
     let cipher = Aes256Gcm::new((&key_bytes).into());
 
     for &size in SIZES {
@@ -45,7 +45,7 @@ fn bench_aes_gcm_encryption(c: &mut Criterion) {
 
         group.bench_with_input(BenchmarkId::new("encrypt", size), &data, |b, data| {
             b.iter(|| {
-                let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+                let nonce = Nonce::<Aes256Gcm>::generate_from_rng(&mut sealedge_core::os_rng());
                 let _ciphertext = cipher
                     .encrypt(&nonce, black_box(data.as_slice()))
                     .expect("Encryption failed");
@@ -59,21 +59,21 @@ fn bench_aes_gcm_encryption(c: &mut Criterion) {
 /// Benchmark AES-256-GCM decryption throughput  
 fn bench_aes_gcm_decryption(c: &mut Criterion) {
     use aes_gcm::{
-        aead::{Aead, AeadCore, OsRng},
+        aead::{Aead, Generate, Nonce},
         Aes256Gcm, KeyInit,
     };
-    use rand_core06::RngCore;
+    use rand_core::Rng;
 
     let mut group = c.benchmark_group("aes_gcm_decryption");
 
     // Generate a consistent key for benchmarking
     let mut key_bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut key_bytes);
+    sealedge_core::os_rng().fill_bytes(&mut key_bytes);
     let cipher = Aes256Gcm::new((&key_bytes).into());
 
     for &size in SIZES {
         let data = generate_test_data(size);
-        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let nonce = Nonce::<Aes256Gcm>::generate_from_rng(&mut sealedge_core::os_rng());
         let ciphertext = cipher
             .encrypt(&nonce, data.as_slice())
             .expect("Encryption failed");
@@ -148,15 +148,15 @@ fn bench_ed25519_verification(c: &mut Criterion) {
 /// Benchmark P256 ECDSA signing performance
 fn bench_p256_signing(c: &mut Criterion) {
     use p256::ecdsa::signature::Signer;
+    use p256::elliptic_curve::Generate as _;
     use p256::{
         ecdsa::{Signature, SigningKey},
         SecretKey,
     };
-    use rand_core06::OsRng;
 
     let mut group = c.benchmark_group("p256_ecdsa_signing");
 
-    let secret_key = SecretKey::random(&mut OsRng);
+    let secret_key = SecretKey::generate_from_rng(&mut sealedge_core::os_rng());
     let signing_key = SigningKey::from(secret_key);
 
     for &size in SIZES {
@@ -176,15 +176,14 @@ fn bench_p256_signing(c: &mut Criterion) {
 /// Benchmark P256 ECDSA verification performance
 fn bench_p256_verification(c: &mut Criterion) {
     use p256::ecdsa::signature::{Signer, Verifier};
+    use p256::elliptic_curve::Generate as _;
     use p256::{
         ecdsa::{Signature, SigningKey, VerifyingKey},
         SecretKey,
     };
-    use rand_core06::OsRng;
-
     let mut group = c.benchmark_group("p256_ecdsa_verification");
 
-    let secret_key = SecretKey::random(&mut OsRng);
+    let secret_key = SecretKey::generate_from_rng(&mut sealedge_core::os_rng());
     let signing_key = SigningKey::from(secret_key);
     let verifying_key = VerifyingKey::from(&signing_key);
 
