@@ -4302,6 +4302,7 @@ dependencies = [
  "git2",
  "hex",
  "hkdf",
+ "hmac",
  "hpke",
  "keyring",
  "num-traits",

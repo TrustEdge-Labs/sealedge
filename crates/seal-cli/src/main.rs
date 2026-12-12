@@ -21,14 +21,14 @@ use clap::{Args, Parser, Subcommand};
 use rand::prelude::*;
 use rand_chacha::ChaCha20Rng;
 use sealedge_core::{
-    archive_digest, cek_wrap_info, chunk_aad_v2, decrypt_segment, encrypt_segment,
-    format_archive_id, hpke_open_cek, hpke_seal_cek, hpke_seal_cek_with_rng, is_encrypted_key_file,
-    read_manifest, recipient_id, seeded_wrap_rng, segment_hash, sign_manifest, validate_archive,
-    verify_manifest, ArchiveWriter, AudioMetadata, CamVideoMetadata, ChronicleState, ChunkInfo,
-    ContentKey, DeviceBundle, DeviceInfo, DeviceKeypair, EncryptionBlock, GenericMetadata,
-    HpkeSuite, LogMetadata, PointAttestation, ProfileMetadata, RecipientEntry, RotationRecord,
-    SegmentInfo, SensorMetadata, TrstManifest, WitnessRequest, CONTENT_AEAD_ID, HPKE_AEAD_ID,
-    HPKE_KDF_ID, HPKE_KEM_ID,
+    archive_digest, cek_wrap_info, chronicle_mac_key, chunk_aad_v2, decrypt_segment,
+    encrypt_segment, format_archive_id, hpke_open_cek, hpke_seal_cek, hpke_seal_cek_with_rng,
+    is_encrypted_key_file, read_manifest, recipient_id, seeded_wrap_rng, segment_hash,
+    sign_manifest, validate_archive, verify_manifest, ArchiveWriter, AudioMetadata,
+    CamVideoMetadata, ChronicleState, ChunkInfo, ContentKey, DeviceBundle, DeviceInfo,
+    DeviceKeypair, EncryptionBlock, GenericMetadata, HpkeSuite, LogMetadata, PointAttestation,
+    ProfileMetadata, RecipientEntry, RotationRecord, SegmentInfo, SensorMetadata, TrstManifest,
+    WitnessRequest, CONTENT_AEAD_ID, HPKE_AEAD_ID, HPKE_KDF_ID, HPKE_KEM_ID,
 };
 use serde::Serialize;
 use std::io::{BufReader, BufWriter, Read, Seek, Write as _};
@@ -1255,12 +1255,17 @@ fn handle_wrap(args: WrapCmd) -> Result<()> {
     // H1: resolve chronicle linkage and set it BEFORE the HPKE wrap + signing —
     // sequence and prev_archive_hash are inside the signed canonical bytes (and
     // the pre-encryption digest the CEK is bound to).
+    // M4: the local state file is MAC-protected under a key derived from the
+    // device signing secret (HKDF, identity-bound) — the same bundle signs the
+    // archive and stamps the state, so both stay in scope here.
+    let chronicle_mac = chronicle_mac_key(&bundle.signing, &signing_public_key);
     let chronicle_link = resolve_chronicle(
         args.chronicle.as_deref(),
         args.prev_archive.as_deref(),
         args.prev_hash.as_deref(),
         args.prev_seq,
         &signing_public_key,
+        &chronicle_mac,
     )?;
     if let Some(ref link) = chronicle_link {
         manifest.sequence = Some(link.sequence);
@@ -1370,8 +1375,9 @@ fn handle_wrap(args: WrapCmd) -> Result<()> {
                 tip,
                 key_epoch: link.key_epoch,
                 updated_at: current_timestamp()?,
+                state_mac: String::new(),
             };
-            state.save(state_path).with_context(|| {
+            state.save(state_path, &chronicle_mac).with_context(|| {
                 format!("Failed to update chronicle state: {}", state_path.display())
             })?;
         }
@@ -1925,13 +1931,15 @@ struct ChronicleLink {
 }
 
 /// Resolve chronicle linkage from the wrap flags (design §5). `None` = a
-/// standalone (non-chronicle) archive.
+/// standalone (non-chronicle) archive. `mac_key` authenticates the local state
+/// file (M4) — the caller derives it from the bundle that will sign the archive.
 fn resolve_chronicle(
     chronicle: Option<&Path>,
     prev_archive: Option<&Path>,
     prev_hash: Option<&str>,
     prev_seq: Option<u64>,
     signing_public_key: &str,
+    mac_key: &[u8; 32],
 ) -> Result<Option<ChronicleLink>> {
     if let Some(prev_path) = prev_archive {
         let (m, _sig) = read_manifest(prev_path)
@@ -1970,7 +1978,7 @@ fn resolve_chronicle(
 
     if let Some(path) = chronicle {
         if path.exists() {
-            let st = ChronicleState::load(path)
+            let st = ChronicleState::load(path, mac_key)
                 .with_context(|| format!("Failed to read chronicle state: {}", path.display()))?;
             if st.device_pub != signing_public_key {
                 anyhow::bail!(
@@ -2545,17 +2553,20 @@ fn handle_rekey(args: RekeyCmd) -> Result<()> {
             args.chronicle.display()
         );
     }
-    let state = ChronicleState::load(&args.chronicle).with_context(|| {
+    let old = load_bundle(&args.old_key, args.unencrypted)
+        .with_context(|| format!("Failed to load --old-key: {}", args.old_key.display()))?;
+    let new = load_bundle(&args.new_key, args.unencrypted)
+        .with_context(|| format!("Failed to load --new-key: {}", args.new_key.display()))?;
+
+    // M4: the state file is MAC-protected under the CURRENT identity's key —
+    // for a rotation that is the old key (the identity the state names).
+    let old_state_mac = chronicle_mac_key(&old.signing, &old.signing.public);
+    let state = ChronicleState::load(&args.chronicle, &old_state_mac).with_context(|| {
         format!(
             "Failed to read chronicle state: {}",
             args.chronicle.display()
         )
     })?;
-
-    let old = load_bundle(&args.old_key, args.unencrypted)
-        .with_context(|| format!("Failed to load --old-key: {}", args.old_key.display()))?;
-    let new = load_bundle(&args.new_key, args.unencrypted)
-        .with_context(|| format!("Failed to load --new-key: {}", args.new_key.display()))?;
 
     // The old key must be the chronicle's current active identity.
     if old.signing.public != state.device_pub {
@@ -2606,13 +2617,19 @@ fn handle_rekey(args: RekeyCmd) -> Result<()> {
         tip: tip.clone(),
         key_epoch: record.new.key_epoch,
         updated_at: current_timestamp()?,
+        state_mac: String::new(),
     };
-    new_state.save(&args.chronicle).with_context(|| {
-        format!(
-            "Failed to update chronicle state: {}",
-            args.chronicle.display()
-        )
-    })?;
+    // M4: the advanced state is MAC-protected under the NEW identity's key —
+    // subsequent loads (wrap/witness/rekey) derive from the new bundle.
+    let new_state_mac = chronicle_mac_key(&new.signing, &new.signing.public);
+    new_state
+        .save(&args.chronicle, &new_state_mac)
+        .with_context(|| {
+            format!(
+                "Failed to update chronicle state: {}",
+                args.chronicle.display()
+            )
+        })?;
 
     println!("Rotation: sequence {sequence}");
     println!(
@@ -2628,13 +2645,15 @@ async fn handle_witness(args: WitnessCmd) -> Result<()> {
     if args.unencrypted {
         warn_unencrypted();
     }
-    let state = ChronicleState::load(&args.chronicle).with_context(|| {
+    let bundle = load_bundle(&args.device_key, args.unencrypted)?;
+    // M4: the state file is MAC-protected under the identity the bundle names.
+    let state_mac = chronicle_mac_key(&bundle.signing, &bundle.signing.public);
+    let state = ChronicleState::load(&args.chronicle, &state_mac).with_context(|| {
         format!(
             "Failed to read chronicle state: {}",
             args.chronicle.display()
         )
     })?;
-    let bundle = load_bundle(&args.device_key, args.unencrypted)?;
     if bundle.signing.public != state.device_pub {
         anyhow::bail!(
             "chronicle state belongs to {} but the device key is {}",

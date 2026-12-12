@@ -11,6 +11,7 @@
 //! Routes:
 //!   POST  /v1/verify              — verify archive (always available)
 //!   POST  /v1/verify-attestation  — verify point attestation (always available)
+//!   POST  /v1/witness             — witness chronicle tip (own rate-limit bucket)
 //!   POST  /v1/devices             — register device (postgres only)
 //!   GET   /v1/receipts/:id        — get receipt (postgres only)
 //!   GET   /.well-known/jwks.json  — local JWKS (no proxy)
@@ -33,8 +34,10 @@ use super::{
 /// Build the base router with routes shared across all feature configurations.
 ///
 /// The `/v1/verify` route is NOT included here — it is added in `create_router`
-/// with rate limiting applied. All other routes (healthz, jwks) are public and
-/// unthrottled.
+/// with rate limiting applied. `/v1/witness` is likewise added in
+/// `create_router` under its own rate-limit bucket when `postgres` is enabled
+/// (it needs the durable ledger); the non-postgres 503 stub lives here. All
+/// other routes (healthz, jwks) are public and unthrottled.
 ///
 /// Both `create_router` and `create_test_app` ultimately call this function,
 /// ensuring a single source of truth for the route set (TST-02 parity).
@@ -44,11 +47,9 @@ pub fn build_base_router() -> Router<AppState> {
         .route("/healthz", get(health_handler))
         .route("/verify", get(verify_page_handler));
 
-    // /v1/witness (H1c): public (the device signature is the auth). Requires a
-    // durable ledger — with postgres it records + issues a receipt; without it
-    // the endpoint refuses loudly with 503 (A5) rather than fake durability.
-    #[cfg(feature = "postgres")]
-    let router = router.route("/v1/witness", post(super::handlers::witness_handler));
+    // /v1/witness without a durable ledger: refuse loudly with 503 (A5) rather
+    // than fake durability. The postgres variant is wired in `create_router`
+    // behind its own rate-limit bucket (H2a).
     #[cfg(not(feature = "postgres"))]
     let router = router.route(
         "/v1/witness",
@@ -62,8 +63,13 @@ pub fn build_base_router() -> Router<AppState> {
 ///
 /// Applies:
 /// - `RequestBodyLimitLayer` (2 MB) on all routes to prevent body-flood DoS.
-/// - Per-IP rate limiting on `/v1/verify` only (configurable via `RATE_LIMIT_RPS`,
-///   default 10 req/sec) to protect the CPU-intensive verify endpoint.
+/// - Per-IP rate limiting on `/v1/verify` + `/v1/verify-attestation` (configurable
+///   via `RATE_LIMIT_RPS`, default 10 req/sec) to protect the CPU-intensive verify
+///   endpoints.
+/// - A SEPARATE per-IP rate-limit bucket on `/v1/witness` (H2a, configurable via
+///   `WITNESS_RATE_LIMIT_RPS`, default 5 req/sec): witness is a durable write
+///   path (append-only ledger rows + JWS issuance), so it must neither drain the
+///   verify budget nor be throttled by verify traffic.
 ///
 /// When the `postgres` feature is enabled, the router includes device and
 /// receipt endpoints protected by the Bearer token auth middleware.
@@ -73,6 +79,11 @@ pub fn create_router(state: AppState) -> Router {
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(10);
+    #[cfg(feature = "postgres")]
+    let witness_rps = std::env::var("WITNESS_RATE_LIMIT_RPS")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(5);
     let trusted_proxies: Vec<ipnet::IpNet> = std::env::var("TRUSTED_PROXIES")
         .unwrap_or_default()
         .split(',')
@@ -80,7 +91,9 @@ pub fn create_router(state: AppState) -> Router {
         .filter(|s| !s.is_empty())
         .filter_map(|s| s.parse::<ipnet::IpNet>().ok())
         .collect();
-    let rl_state = RateLimitState::new(rps, trusted_proxies);
+    let rl_state = RateLimitState::new(rps, trusted_proxies.clone());
+    #[cfg(feature = "postgres")]
+    let witness_rl_state = RateLimitState::new(witness_rps, trusted_proxies);
 
     // Rate-limited verify sub-router — /v1/verify and /v1/verify-attestation are throttled.
     let verify_router = Router::new()
@@ -92,6 +105,19 @@ pub fn create_router(state: AppState) -> Router {
         ));
 
     let base = build_base_router().merge(verify_router);
+
+    // H2a: /v1/witness under its own bucket. The device signature is the auth,
+    // so the endpoint is public — the rate limit is the front-line abuse
+    // control ahead of the per-key unregistered quota (H2b).
+    #[cfg(feature = "postgres")]
+    let base = base.merge(
+        Router::new()
+            .route("/v1/witness", post(super::handlers::witness_handler))
+            .route_layer(axum::middleware::from_fn_with_state(
+                witness_rl_state,
+                rate_limit_middleware,
+            )),
+    );
 
     #[cfg(feature = "postgres")]
     let base = {
