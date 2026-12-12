@@ -27,11 +27,11 @@ use sealedge_core::{
 
 // --- Cryptograph ---
 use aes_gcm::{
-    aead::{Aead, KeyInit, OsRng, Payload},
+    aead::{Aead, KeyInit, Payload},
     Aes256Gcm,
 };
 use ed25519_dalek::{Signature, SigningKey};
-use rand_core::RngCore;
+use rand_core::Rng;
 
 /// Load client certificate from file  
 fn load_client_cert(path: &PathBuf) -> Result<ClientCertificate> {
@@ -304,7 +304,7 @@ async fn main() -> Result<()> {
         parse_key_hex(kh)?
     } else {
         let mut kb = [0u8; 32];
-        OsRng.fill_bytes(&mut kb);
+        sealedge_core::os_rng().fill_bytes(&mut kb);
         println!("Generated AES-256 key: {}", hex::encode(kb));
         kb
     };
@@ -376,7 +376,7 @@ async fn send_encrypted_file(
 ) -> Result<()> {
     println!("Encrypting and sending file: {:?}", file_path);
 
-    let signing = SigningKey::generate(&mut OsRng);
+    let signing = SigningKey::generate(&mut sealedge_core::os_rng());
     let cipher = Aes256Gcm::new(key_bytes.into());
 
     // Build a real header (mirrors main.rs)
@@ -496,7 +496,7 @@ async fn send_encrypted_test_chunks(
 ) -> Result<()> {
     println!("[SEND] Sending {} encrypted test chunks...", num_chunks);
 
-    let signing = SigningKey::generate(&mut OsRng);
+    let signing = SigningKey::generate(&mut sealedge_core::os_rng());
     let cipher = Aes256Gcm::new(key_bytes.into());
 
     // Real header (so server can lock invariants)
@@ -600,9 +600,9 @@ fn make_nonce(prefix: [u8; 4], seq: u64) -> [u8; NONCE_LEN] {
 fn build_session_header(chunk_size: usize) -> Result<([u8; 32], [u8; 4], [u8; 16])> {
     // Random fields per session
     let mut nonce_prefix = [0u8; 4];
-    OsRng.fill_bytes(&mut nonce_prefix);
+    sealedge_core::os_rng().fill_bytes(&mut nonce_prefix);
     let mut key_id = [0u8; 16];
-    OsRng.fill_bytes(&mut key_id);
+    sealedge_core::os_rng().fill_bytes(&mut key_id);
 
     // Device hash from env (like main.rs), but tolerate absence
     let device_id =
@@ -694,7 +694,7 @@ async fn send_encrypted_test_chunks_hardened(
         num_chunks
     );
 
-    let signing = SigningKey::generate(&mut OsRng);
+    let signing = SigningKey::generate(&mut sealedge_core::os_rng());
     let cipher = Aes256Gcm::new(key_bytes.into());
 
     // Real header (so server can lock invariants)
@@ -805,7 +805,7 @@ async fn send_encrypted_file_hardened(
         .await
         .with_context(|| format!("Failed to open file: {:?}", file_path))?;
 
-    let signing = SigningKey::generate(&mut OsRng);
+    let signing = SigningKey::generate(&mut sealedge_core::os_rng());
     let cipher = Aes256Gcm::new(key_bytes.into());
 
     // Real header (so server can lock invariants)

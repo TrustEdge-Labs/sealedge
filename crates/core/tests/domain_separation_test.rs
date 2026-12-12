@@ -13,7 +13,7 @@ use sealedge_core::format::{
 
 #[test]
 fn test_domain_separation_basic_functionality() -> Result<()> {
-    let signing_key = SigningKey::generate(&mut rand_core::OsRng);
+    let signing_key = SigningKey::generate(&mut sealedge_core::os_rng());
     let verifying_key = signing_key.verifying_key();
     let manifest_bytes = b"test manifest data";
 
@@ -29,7 +29,7 @@ fn test_domain_separation_basic_functionality() -> Result<()> {
 
 #[test]
 fn test_domain_separation_prevents_raw_signature_reuse() -> Result<()> {
-    let signing_key = SigningKey::generate(&mut rand_core::OsRng);
+    let signing_key = SigningKey::generate(&mut sealedge_core::os_rng());
     let verifying_key = signing_key.verifying_key();
     let manifest_bytes = b"test manifest data";
 
@@ -49,7 +49,7 @@ fn test_domain_separation_prevents_raw_signature_reuse() -> Result<()> {
 
 #[test]
 fn test_domain_separation_prevents_cross_context_reuse() -> Result<()> {
-    let signing_key = SigningKey::generate(&mut rand_core::OsRng);
+    let signing_key = SigningKey::generate(&mut sealedge_core::os_rng());
     let verifying_key = signing_key.verifying_key();
     let manifest_bytes = b"test manifest data";
 
@@ -73,7 +73,7 @@ fn test_domain_separation_prevents_cross_context_reuse() -> Result<()> {
 
 #[test]
 fn test_domain_separation_tampered_prefix_fails() -> Result<()> {
-    let signing_key = SigningKey::generate(&mut rand_core::OsRng);
+    let signing_key = SigningKey::generate(&mut sealedge_core::os_rng());
     let verifying_key = signing_key.verifying_key();
     let manifest_bytes = b"test manifest data";
 
@@ -99,7 +99,7 @@ fn test_domain_separation_tampered_prefix_fails() -> Result<()> {
 
 #[test]
 fn test_domain_separation_different_manifests() -> Result<()> {
-    let signing_key = SigningKey::generate(&mut rand_core::OsRng);
+    let signing_key = SigningKey::generate(&mut sealedge_core::os_rng());
     let verifying_key = signing_key.verifying_key();
 
     let manifest1 = b"first manifest";
@@ -134,7 +134,7 @@ fn test_domain_string_content() {
 
 #[test]
 fn test_signature_determinism_with_domain_separation() -> Result<()> {
-    let signing_key = SigningKey::generate(&mut rand_core::OsRng);
+    let signing_key = SigningKey::generate(&mut sealedge_core::os_rng());
     let verifying_key = signing_key.verifying_key();
     let manifest_bytes = b"deterministic test manifest";
 
@@ -173,7 +173,7 @@ fn sign_with_domain(signing: &SigningKey, domain: &[u8], payload: &[u8]) -> [u8;
 /// is active at the signature-bytes layer.
 #[test]
 fn test_old_manifest_domain_produces_distinct_signature() {
-    let signing = SigningKey::generate(&mut rand_core::OsRng);
+    let signing = SigningKey::generate(&mut sealedge_core::os_rng());
     let payload = b"fixed-manifest-payload-for-D02-kat";
 
     let sig_old = sign_with_domain(&signing, OLD_MANIFEST_DOMAIN_SEP, payload);
@@ -190,7 +190,7 @@ fn test_old_manifest_domain_produces_distinct_signature() {
 /// (the message being verified is different bytes, so signature is invalid).
 #[test]
 fn test_old_manifest_domain_rejected_cleanly() {
-    let signing = SigningKey::generate(&mut rand_core::OsRng);
+    let signing = SigningKey::generate(&mut sealedge_core::os_rng());
     let verifying = signing.verifying_key();
     let payload = b"fixed-manifest-payload-for-D02-rejection";
 

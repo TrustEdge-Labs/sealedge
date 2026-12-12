@@ -17,12 +17,28 @@ use p256::ecdsa::{
     VerifyingKey as P256VerifyingKey,
 };
 use pbkdf2::pbkdf2_hmac;
-use rand_core::{OsRng, RngCore};
+use rand_core::Rng;
 use serde_json::json;
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
 pub use crate::error::CryptoError;
+
+/// OS CSPRNG handle for the rand_core-0.10 generation.
+///
+/// rand_core 0.10 (the dalek-3 crypto generation: ed25519-dalek 3, x25519-dalek
+/// 3, hpke 0.15, curve25519-dalek 5) dropped its built-in `OsRng` — the crate
+/// is now pure traits. The OS entropy source is getrandom 0.4's [`SysRng`],
+/// which implements the *fallible* `TryRng` traits; `UnwrapErr` adapts it to
+/// the infallible `RngCore` API the dalek crates and our key paths expect. An
+/// OS entropy failure is unrecoverable on this platform, so panicking mirrors
+/// the old `rand_core::OsRng` behavior exactly.
+///
+/// On `wasm32-unknown-unknown` the JS backend is activated by the wasm crates
+/// (see the `getrandom_v04` dependency in `crates/wasm/Cargo.toml`).
+pub fn os_rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
+    rand_core::UnwrapErr(getrandom::SysRng)
+}
 
 /// Magic header prefix identifying an encrypted SealEdge key file.
 const ENCRYPTED_KEY_HEADER: &str = "SEALEDGE-KEY-V1";
@@ -48,7 +64,7 @@ impl Drop for DeviceKeypair {
 impl DeviceKeypair {
     /// Generate a new random Ed25519 keypair
     pub fn generate() -> Result<Self, CryptoError> {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
         let verifying_key = signing_key.verifying_key();
 
         let public = format!("ed25519:{}", BASE64.encode(verifying_key.as_bytes()));
@@ -150,9 +166,9 @@ impl DeviceKeypair {
     pub fn export_secret_encrypted(&self, passphrase: &str) -> Result<Vec<u8>, CryptoError> {
         // Generate 32-byte random salt and 12-byte random nonce
         let mut salt = [0u8; 32];
-        OsRng.fill_bytes(&mut salt);
+        os_rng().fill_bytes(&mut salt);
         let mut nonce_bytes = [0u8; 12];
-        OsRng.fill_bytes(&mut nonce_bytes);
+        os_rng().fill_bytes(&mut nonce_bytes);
 
         let iterations: u32 = PBKDF2_MIN_ITERATIONS;
 
@@ -320,7 +336,7 @@ pub fn derive_chunk_key(device_secret_bytes: &[u8; 32]) -> chacha20poly1305::Key
 /// Generate a 24-byte nonce for XChaCha20Poly1305
 pub fn generate_nonce24() -> [u8; 24] {
     let mut nonce = [0u8; 24];
-    OsRng.fill_bytes(&mut nonce);
+    os_rng().fill_bytes(&mut nonce);
     nonce
 }
 
@@ -598,7 +614,7 @@ mod tests {
     #[test]
     fn test_aead_encrypt_decrypt_round_trip() {
         // Generate key and nonce
-        let key = XChaCha20Poly1305::generate_key(&mut OsRng);
+        let key = XChaCha20Poly1305::generate_key(&mut rand_core06::OsRng);
         let nonce = generate_nonce24();
 
         // Test data
@@ -689,7 +705,7 @@ mod tests {
     fn test_ecdsa_p256_sign_verify_round_trip() {
         use p256::ecdsa::{signature::Signer as _, SigningKey as P256SigningKey};
 
-        let signing_key = P256SigningKey::random(&mut OsRng);
+        let signing_key = P256SigningKey::random(&mut rand_core06::OsRng);
         let verifying_key = signing_key.verifying_key();
 
         let canonical_bytes = b"test canonical bytes for p256 signing";
@@ -711,7 +727,7 @@ mod tests {
     fn test_ecdsa_p256_wrong_data() {
         use p256::ecdsa::{signature::Signer as _, SigningKey as P256SigningKey};
 
-        let signing_key = P256SigningKey::random(&mut OsRng);
+        let signing_key = P256SigningKey::random(&mut rand_core06::OsRng);
         let verifying_key = signing_key.verifying_key();
 
         let canonical_bytes = b"original data";

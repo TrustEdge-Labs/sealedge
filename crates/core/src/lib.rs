@@ -30,12 +30,12 @@
 //! ```rust
 //! use sealedge_core::Envelope;
 //! use ed25519_dalek::SigningKey;
-//! use rand_core::OsRng;
+//! use sealedge_core::os_rng;
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! // Generate key pairs
-//! let sender_key = SigningKey::generate(&mut OsRng);
-//! let recipient_key = SigningKey::generate(&mut OsRng);
+//! let sender_key = SigningKey::generate(&mut os_rng());
+//! let recipient_key = SigningKey::generate(&mut os_rng());
 //!
 //! // Encrypt data
 //! let data = b"Secret message";
@@ -167,7 +167,7 @@ pub use chronicle::{
 };
 pub use crypto::{
     decrypt_segment, derive_chunk_key, encrypt_segment, format_nonce, generate_aad,
-    generate_nonce24, is_encrypted_key_file, parse_nonce, sign_manifest, verify_manifest,
+    generate_nonce24, is_encrypted_key_file, os_rng, parse_nonce, sign_manifest, verify_manifest,
     CryptoError, DeviceKeypair,
 };
 pub use secret::Secret;

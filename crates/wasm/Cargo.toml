@@ -35,6 +35,7 @@ aes-gcm = { workspace = true }
 rand = { workspace = true }
 getrandom = { workspace = true }  # v0.3 with "wasm_js" for rand 0.9's dependency chain
 getrandom_v02 = { package = "getrandom", version = "0.2", features = ["js"] }  # Activates "js" on transitive getrandom 0.2 for WASM target
+getrandom_v04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }  # Activates "wasm_js" on getrandom 0.4 (SysRng chain of sealedge-core, rand_core 0.10)
 base64 = "0.22"
 
 # Console logging for debugging
@@ -45,6 +46,6 @@ console_error_panic_hook = "0.1"
 wasm-bindgen-test = "0.3"
 
 [package.metadata.cargo-machete]
-ignored = ["getrandom", "getrandom_v02"]
+ignored = ["getrandom", "getrandom_v02", "getrandom_v04"]
 
 # Profile moved to workspace root

@@ -21,7 +21,7 @@
 //! The `SEALEDGE-KEY-V2` [`DeviceBundle`] stores both secrets at rest.
 //!
 //! HPKE suite: `DHKEM(X25519, HKDF-SHA256)` / `HKDF-SHA256` / `ChaCha20Poly1305`
-//! (base mode). Pinned via `hpke` 0.12 to match the workspace crypto generation.
+//! (base mode). Pinned via `hpke` 0.15 to match the dalek-3 crypto generation.
 //! As of C4 Phase 3 the archive path uses these primitives exclusively;
 //! `crate::crypto::derive_chunk_key` is no longer on the content-encryption path.
 
@@ -33,14 +33,14 @@ use hpke::{
     Kem as KemTrait, OpModeR, OpModeS, Serializable,
 };
 use pbkdf2::pbkdf2_hmac;
-use rand_core::{CryptoRng, OsRng, RngCore, SeedableRng};
+use rand_core::{CryptoRng, Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as XPublic, StaticSecret as XSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::backends::universal::PBKDF2_MAX_ITERATIONS;
-use crate::crypto::{CryptoError, DeviceKeypair};
+use crate::crypto::{os_rng, CryptoError, DeviceKeypair};
 
 /// HPKE ciphersuite (RFC 9180) — must match the manifest `encryption.hpke` block.
 type HpkeKem = X25519HkdfSha256;
@@ -75,9 +75,9 @@ pub const SEALED_SECRET_HEADER_V1: &str = "SEALEDGE-SEALED-V1";
 /// `SEALEDGE-SEALED-V1\n{"version":1,"salt","nonce","iterations"}\n<ciphertext>`.
 pub fn seal_secret(secret: &[u8], passphrase: &str) -> Result<Vec<u8>, CryptoError> {
     let mut salt = [0u8; 32];
-    OsRng.fill_bytes(&mut salt);
+    os_rng().fill_bytes(&mut salt);
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    os_rng().fill_bytes(&mut nonce_bytes);
     let iterations = PBKDF2_MIN_ITERATIONS;
 
     let mut derived_key = [0u8; 32];
@@ -204,7 +204,7 @@ impl Drop for KeyAgreementKeypair {
 impl KeyAgreementKeypair {
     /// Generate a fresh random X25519 keypair.
     pub fn generate() -> Self {
-        let secret = XSecret::random_from_rng(OsRng);
+        let secret = XSecret::random_from_rng(&mut os_rng());
         let public = XPublic::from(&secret);
         Self {
             secret: secret.to_bytes(),
@@ -262,12 +262,12 @@ pub struct ContentKey([u8; 32]);
 impl ContentKey {
     /// Generate a fresh random 32-byte CEK from the OS CSPRNG.
     pub fn generate() -> Self {
-        Self::from_rng(&mut OsRng)
+        Self::from_rng(&mut os_rng())
     }
 
     /// Generate a CEK from a caller-provided RNG. In seed/test mode this makes the
-    /// CEK deterministic (M2); production passes `OsRng` via [`ContentKey::generate`].
-    pub fn from_rng<R: RngCore + CryptoRng>(rng: &mut R) -> Self {
+    /// CEK deterministic (M2); production passes the OS RNG via [`ContentKey::generate`].
+    pub fn from_rng<R: CryptoRng>(rng: &mut R) -> Self {
         let mut k = [0u8; 32];
         rng.fill_bytes(&mut k);
         Self(k)
@@ -314,13 +314,13 @@ pub fn hpke_seal_cek(
     aad: &[u8],
     cek: &ContentKey,
 ) -> Result<(String, String), CryptoError> {
-    hpke_seal_cek_with_rng(&mut OsRng, recipient_public, info, aad, cek)
+    hpke_seal_cek_with_rng(&mut os_rng(), recipient_public, info, aad, cek)
 }
 
 /// [`hpke_seal_cek`] with a caller-supplied RNG. Seed/test mode passes a
 /// deterministic RNG (see [`seeded_wrap_rng`]) so the ephemeral — and thus the
-/// whole archive — is byte-reproducible (M2). Production uses `OsRng`.
-pub fn hpke_seal_cek_with_rng<R: RngCore + CryptoRng>(
+/// whole archive — is byte-reproducible (M2). Production uses the OS RNG.
+pub fn hpke_seal_cek_with_rng<R: CryptoRng + Rng>(
     rng: &mut R,
     recipient_public: &str,
     info: &[u8],
@@ -331,7 +331,7 @@ pub fn hpke_seal_cek_with_rng<R: RngCore + CryptoRng>(
     let pk = <HpkeKem as KemTrait>::PublicKey::from_bytes(&pk_bytes)
         .map_err(|e| CryptoError::EncryptionFailed(format!("HPKE recipient key: {e}")))?;
 
-    let (enc, ciphertext) = hpke::single_shot_seal::<HpkeAead, HpkeKdf, HpkeKem, _>(
+    let (enc, ciphertext) = hpke::single_shot_seal_with_rng::<HpkeAead, HpkeKdf, HpkeKem>(
         &OpModeS::Base,
         &pk,
         info,
@@ -344,7 +344,7 @@ pub fn hpke_seal_cek_with_rng<R: RngCore + CryptoRng>(
     Ok((BASE64.encode(enc.to_bytes()), BASE64.encode(ciphertext)))
 }
 
-/// A deterministic rand_core-0.6 CSPRNG for **seed/test mode only** (never
+/// A deterministic rand_core-0.10 CSPRNG for **seed/test mode only** (never
 /// production). Drives the CEK and HPKE ephemerals of a `--seed` wrap so the
 /// archive is byte-reproducible — and is **bound to the full input content AND
 /// the chunk size**: the ChaCha seed is `BLAKE3("sealedge/seeded-wrap-rng/v1" ‖
@@ -360,7 +360,9 @@ pub fn hpke_seal_cek_with_rng<R: RngCore + CryptoRng>(
 /// - a reused HPKE ephemeral can then never wrap two different CEKs.
 ///
 /// Same input + same chunk size + same seed still yields byte-identical output
-/// (M2). `rand_chacha` 0.3 matches hpke 0.12's rand_core generation.
+/// (M2). `rand_chacha` 0.10 matches hpke 0.15's rand_core generation; the
+/// ChaCha20 stream for a given seed is stable across rand_chacha versions, so
+/// archives wrapped before the dalek-3 migration still reproduce byte-for-byte.
 pub fn seeded_wrap_rng(
     seed: u64,
     chunk_size: u64,
@@ -513,9 +515,9 @@ impl DeviceBundle {
     /// Format: `SEALEDGE-KEY-V2\n{"salt","nonce","iterations","version":2}\n<ct>`.
     pub fn export_encrypted(&self, passphrase: &str) -> Result<Vec<u8>, CryptoError> {
         let mut salt = [0u8; 32];
-        OsRng.fill_bytes(&mut salt);
+        os_rng().fill_bytes(&mut salt);
         let mut nonce_bytes = [0u8; 12];
-        OsRng.fill_bytes(&mut nonce_bytes);
+        os_rng().fill_bytes(&mut nonce_bytes);
         let iterations = PBKDF2_MIN_ITERATIONS;
 
         let mut derived_key = [0u8; 32];

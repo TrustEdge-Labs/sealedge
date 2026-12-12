@@ -48,9 +48,10 @@ impl Drop for SymmetricKey {
 impl SymmetricKey {
     /// Generate a new random symmetric key
     pub fn generate() -> Self {
-        use rand_core::{OsRng, RngCore};
+        use crate::crypto::os_rng;
+        use rand_core::Rng;
         let mut key = [0u8; 32];
-        OsRng.fill_bytes(&mut key);
+        os_rng().fill_bytes(&mut key);
         Self(key)
     }
 
@@ -169,7 +170,9 @@ fn encrypt_symmetric(
     key: &SymmetricKey,
 ) -> Result<EncryptedData, HybridEncryptionError> {
     use aes_gcm::{AeadInPlace, Aes256Gcm, KeyInit};
-    use rand_core::{OsRng, RngCore};
+    use rand_core::Rng;
+
+    use crate::crypto::os_rng;
 
     let cipher = Aes256Gcm::new_from_slice(key.as_bytes()).map_err(|e| {
         HybridEncryptionError::EncryptionFailed(format!("Failed to create cipher: {}", e))
@@ -177,7 +180,7 @@ fn encrypt_symmetric(
 
     // Generate random nonce
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    os_rng().fill_bytes(&mut nonce_bytes);
 
     // Encrypt data
     let mut ciphertext = data.to_vec();

@@ -8,7 +8,7 @@
 /// Project: sealedge — Privacy and trust at the edge.
 ///
 use aes_gcm::{
-    aead::{Aead, KeyInit, OsRng, Payload},
+    aead::{Aead, KeyInit, Payload},
     Aes256Gcm,
 };
 
@@ -16,7 +16,7 @@ use anyhow::{anyhow, Context, Result};
 use bincode::{deserialize_from, serialize_into};
 use clap::Parser;
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
-use rand_core::RngCore;
+use rand_core::Rng;
 use sealedge_core::format;
 #[cfg(feature = "audio")]
 use sealedge_core::AudioCapture;
@@ -373,7 +373,7 @@ fn select_aes_key_with_backend(args: &Args, mode: Mode) -> Result<[u8; 32]> {
         ),
         Mode::Encrypt => {
             let mut kb = [0u8; 32];
-            OsRng.fill_bytes(&mut kb);
+            sealedge_core::os_rng().fill_bytes(&mut kb);
             if let Some(p) = &args.key_out {
                 std::fs::write(p, hex::encode(kb)).context("write key_out")?;
             } else if args.show_key {
@@ -972,14 +972,14 @@ fn main() -> Result<()> {
     let mut key_bytes = select_aes_key_with_backend(&args, Mode::Encrypt)?;
     let key_array: [u8; 32] = key_bytes.as_slice().try_into()?;
     let cipher = Aes256Gcm::new((&key_array).into());
-    let signing = SigningKey::generate(&mut OsRng); // demo only
+    let signing = SigningKey::generate(&mut sealedge_core::os_rng()); // demo only
     let verify: VerifyingKey = signing.verifying_key();
 
     // header fields (randomly generated per session)
     let mut nonce_prefix = [0u8; 4];
-    OsRng.fill_bytes(&mut nonce_prefix);
+    sealedge_core::os_rng().fill_bytes(&mut nonce_prefix);
     let mut key_id = [0u8; 16];
-    OsRng.fill_bytes(&mut key_id);
+    sealedge_core::os_rng().fill_bytes(&mut key_id);
 
     // device hash (demo)
     let device_id =

@@ -43,13 +43,19 @@ resolver = "2"
 aead = "0.5"
 aes-gcm = "0.10.3"
 blake3 = "1.5"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
-ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+ed25519-dalek = { version = "3", features = ["rand_core", "zeroize"] }
 p256 = { version = "0.13", features = ["ecdsa", "pem", "ecdh"] }
 hkdf = "0.12"
 pbkdf2 = "0.12"
 rand = "0.9"
-rand_core = "0.6"
+# rand_core 0.10 is the dalek-crypto generation (ed25519-dalek 3, x25519-dalek 3,
+# hpke 0.15, curve25519-dalek 5). rand_core 0.10 is pure traits — the OS RNG
+# lives in getrandom 0.4's SysRng (see crates/core/src/crypto.rs::os_rng).
+rand_core = "0.10"
+# Legacy rand_core 0.6 for the pre-0.14 RustCrypto generation still in the tree
+# (p256 0.13 / rsa 0.9 RNG traits). Clears with the RustCrypto-0.14 migration.
+rand_core06 = { package = "rand_core", version = "0.6", features = ["getrandom"] }
 rsa = { version = "0.9.10", features = ["pem"] }
 
 # Internal workspace crates
