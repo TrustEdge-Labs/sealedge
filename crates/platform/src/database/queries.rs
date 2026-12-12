@@ -177,10 +177,39 @@ pub async fn witness_entries(
         .collect())
 }
 
-/// Append a witness-ledger row. The `(device_pub, sequence)` primary key makes a
-/// concurrent fork a hard conflict (surfaced to the caller as an error → 409).
+/// H2b: total witness-ledger rows for a key. Served by the `(device_pub,
+/// sequence)` primary-key index prefix (index-only scan) — no extra index needed.
+/// Used to enforce the unregistered-key quota.
+pub async fn witness_count(pool: &PgPool, device_pub: &str) -> Result<i64> {
+    let row = sqlx::query("SELECT COUNT(*) AS n FROM witness_log WHERE device_pub = $1")
+        .bind(device_pub)
+        .fetch_one(pool)
+        .await?;
+    Ok(row.get("n"))
+}
+
+/// Outcome of [`witness_insert_capped`].
+pub enum WitnessInsert {
+    /// Row appended.
+    Inserted,
+    /// The unregistered-key quota is exhausted; nothing was appended.
+    QuotaExceeded { count: i64, quota: i64 },
+}
+
+/// Append a witness-ledger row, enforcing the unregistered-key quota
+/// atomically when `quota` is `Some`.
+///
+/// The count-then-insert pair runs inside ONE transaction serialized by a
+/// per-key `pg_advisory_xact_lock`, because at READ COMMITTED two concurrent
+/// requests could otherwise both pass the count and both insert — an
+/// overshoot equal to the number of in-flight requests. The lock is taken on
+/// `hashtextextended(device_pub)`, so only same-key requests serialize. The
+/// `(device_pub, sequence)` primary key still makes a concurrent fork a hard
+/// conflict (surfaced to the caller as an error → 409).
+///
+/// Pass `quota: None` for registered devices (no cap).
 #[allow(clippy::too_many_arguments)]
-pub async fn witness_insert(
+pub async fn witness_insert_capped(
     pool: &PgPool,
     device_pub: &str,
     sequence: u64,
@@ -188,8 +217,29 @@ pub async fn witness_insert(
     observed_at: &str,
     device_registered: bool,
     signed_at: &str,
-) -> Result<()> {
-    sqlx::query(
+    quota: Option<i64>,
+) -> Result<WitnessInsert> {
+    let mut tx = pool.begin().await?;
+
+    // Serialize same-key quota enforcement; released at commit/rollback.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(device_pub)
+        .execute(&mut *tx)
+        .await?;
+
+    if let Some(quota) = quota {
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM witness_log WHERE device_pub = $1")
+                .bind(device_pub)
+                .fetch_one(&mut *tx)
+                .await?;
+        if count >= quota {
+            tx.rollback().await?;
+            return Ok(WitnessInsert::QuotaExceeded { count, quota });
+        }
+    }
+
+    let inserted = sqlx::query(
         "INSERT INTO witness_log (device_pub, sequence, tip, observed_at, device_registered, signed_at) \
          VALUES ($1, $2, $3, $4, $5, $6)",
     )
@@ -199,9 +249,21 @@ pub async fn witness_insert(
     .bind(observed_at)
     .bind(device_registered)
     .bind(signed_at)
-    .execute(pool)
-    .await?;
-    Ok(())
+    .execute(&mut *tx)
+    .await;
+
+    match inserted {
+        Ok(_) => {
+            tx.commit().await?;
+            Ok(WitnessInsert::Inserted)
+        }
+        // A concurrent request took this (device_pub, sequence) first — the
+        // primary key rejects it as a fork (caller maps to 409).
+        Err(e) => {
+            tx.rollback().await?;
+            Err(e.into())
+        }
+    }
 }
 
 /// A single witnessed ledger entry for a device at an exact sequence, if present.

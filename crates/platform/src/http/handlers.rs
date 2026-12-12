@@ -683,6 +683,23 @@ pub struct WitnessResponse {
     pub jws: String,
 }
 
+/// H2b: the per-key cap on witness-ledger entries for unregistered keys
+/// (`WITNESS_UNREGISTERED_QUOTA`, default 100).
+///
+/// Read per Record decision — an env read is negligible next to the ledger
+/// round-trip, and it lets tests and deployments tune the cap (or set `0` to
+/// refuse ALL new unregistered witnessing — the strict-registration posture)
+/// without a restart. Invalid values (non-numeric, negative) fall back to the
+/// default rather than disabling the quota (fail toward the protected state).
+#[cfg(feature = "postgres")]
+fn unregistered_witness_quota() -> i64 {
+    std::env::var("WITNESS_UNREGISTERED_QUOTA")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|q| *q >= 0)
+        .unwrap_or(100)
+}
+
 /// POST /v1/witness — record a device-signed chronicle tip in the append-only
 /// ledger and return a signed witness receipt with a trusted timestamp (H1c).
 ///
@@ -752,6 +769,44 @@ pub async fn witness_handler(
         ));
     }
 
+    // H2b: unregistered keys get a bounded trial, not an unbounded ledger.
+    // The device signature is the ONLY auth on this endpoint, so without a
+    // quota any freshly-generated key could append rows to the durable
+    // witness ledger forever. The gate applies only to NEW records — an
+    // idempotent replay of an already-witnessed tip adds no row and stays
+    // available even at quota (a device at its cap can still re-fetch its
+    // receipt). Registered devices are org-managed and exempt.
+    //
+    // This early gate is the fast path; the authoritative check lives in
+    // `witness_insert_capped` (count + insert in one advisory-locked
+    // transaction), so concurrent requests cannot overshoot the quota.
+    let h2b_quota = if device_registered {
+        None
+    } else {
+        Some(unregistered_witness_quota())
+    };
+    if let Some(quota) = h2b_quota {
+        if matches!(decision, crate::witness::WitnessDecision::Record { .. }) {
+            let count = crate::database::witness_count(&state.db_pool, &req.device_pub)
+                .await
+                .map_err(|_| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "witness quota lookup failed".to_string(),
+                    )
+                })?;
+            if count >= quota {
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    format!(
+                        "unregistered witness quota exceeded ({count}/{quota} entries): \
+                         register the device to continue witnessing"
+                    ),
+                ));
+            }
+        }
+    }
+
     // PA2: the superseded old key's ledger is closed beyond the rotation point —
     // a stolen old key cannot fork a second platform-co-signed timeline.
     if crate::revocation::refuse_superseded(superseded_seq, req.sequence, &decision) {
@@ -787,7 +842,7 @@ pub async fn witness_handler(
         // Idempotent replay: re-issue bearing the ORIGINAL trusted timestamp.
         crate::witness::WitnessDecision::Replay { existing, prev } => (existing.observed_at, prev),
         crate::witness::WitnessDecision::Record { prev } => {
-            crate::database::witness_insert(
+            match crate::database::witness_insert_capped(
                 &state.db_pool,
                 &req.device_pub,
                 req.sequence,
@@ -795,17 +850,31 @@ pub async fn witness_handler(
                 &observed_now,
                 device_registered,
                 &req.signed_at,
+                h2b_quota,
             )
             .await
-            .map_err(|e| {
+            {
+                Ok(crate::database::WitnessInsert::Inserted) => (observed_now, prev),
+                // Raced past the early gate (in-flight overshoot): the
+                // authoritative in-transaction count caught it.
+                Ok(crate::database::WitnessInsert::QuotaExceeded { count, quota }) => {
+                    return Err((
+                        StatusCode::TOO_MANY_REQUESTS,
+                        format!(
+                            "unregistered witness quota exceeded ({count}/{quota} entries): \
+                             register the device to continue witnessing"
+                        ),
+                    ));
+                }
                 // A concurrent request may have taken this (device_pub, sequence)
                 // first — the primary key rejects it as a fork.
-                (
-                    StatusCode::CONFLICT,
-                    format!("witness ledger insert conflict: {e}"),
-                )
-            })?;
-            (observed_now, prev)
+                Err(e) => {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        format!("witness ledger insert conflict: {e}"),
+                    ));
+                }
+            }
         }
     };
 

@@ -17,13 +17,26 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 
 use sealedge_seal_protocols::archive::manifest::{ManifestFormatError, TrstManifest};
 
 use crate::{
     segment_hash, sign_manifest, verify_manifest, CryptoError, DeviceBundle, DeviceKeypair,
 };
+
+/// HKDF salt for deriving the chronicle-state MAC key (M4). Domain-separates
+/// this derivation from every other use of the signing secret (CEK paths,
+/// session keys), so the same IKM can never produce two interchangeable keys.
+const CHRONICLE_MAC_SALT: &[u8] = b"sealedge/chronicle-state-mac/v1";
+
+/// Algorithm prefix stamped into `ChronicleState::state_mac`. Verification
+/// refuses any other prefix — an unknown algorithm is a hard error, not a
+/// guess (algorithm-confusion guard).
+const CHRONICLE_MAC_PREFIX: &str = "hmac-sha256:";
 
 /// Stable identifier of an archive: BLAKE3 over its canonical (signed) bytes.
 ///
@@ -44,6 +57,20 @@ pub fn format_archive_id(digest: &[u8; 32]) -> String {
 /// not confidentiality (design §4/N3), and the state is fully re-derivable from
 /// the newest archive (`archive_digest` + its `sequence`), so losing it is
 /// annoying, not fatal.
+///
+/// ## Integrity (M4)
+///
+/// The file carries an HMAC-SHA256 over its own canonical content, keyed by a
+/// HKDF-derived key from the device's Ed25519 signing secret (see
+/// [`chronicle_mac_key`]). [`ChronicleState::load`] verifies it and **fails
+/// closed**: a missing MAC (pre-M4 file), an unknown algorithm, or a mismatch
+/// is a hard error, so an attacker who can EDIT the file but does not hold the
+/// device key cannot forge or tamper with local state (e.g. to replay a fork).
+/// The MAC binds integrity, not freshness: swapping the file for an OLDER
+/// authentic copy of the same device still verifies, and the next wrap would
+/// continue from that stale head — the platform witness ledger is the
+/// backstop for that (and for any key-holding adversary, who can re-MAC local
+/// state at will).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChronicleState {
     /// The signing identity this chronicle belongs to (`ed25519:<base64>`).
@@ -60,21 +87,110 @@ pub struct ChronicleState {
     pub key_epoch: u32,
     /// RFC 3339 timestamp of the last update (informational).
     pub updated_at: String,
+    /// M4 integrity MAC: `hmac-sha256:<hex>` over the canonical state with this
+    /// field cleared, keyed via [`chronicle_mac_key`]. `#[serde(default)]` so
+    /// pre-M4 files *parse*, but [`ChronicleState::load`] then rejects them —
+    /// accepting a missing MAC would make MAC-stripping the attack.
+    #[serde(default)]
+    pub state_mac: String,
+}
+
+/// Derive the per-identity chronicle-state MAC key from the device's Ed25519
+/// signing secret (M4).
+///
+/// HKDF-SHA256(ikm = signing secret, salt = `sealedge/chronicle-state-mac/v1`,
+/// info = `device_pub`). Binding `device_pub` into `info` means a state file
+/// is only verifiable by the key of the identity it names — a state file from
+/// device A cannot be replayed as device B's state even between two bundles
+/// an attacker controls.
+pub fn chronicle_mac_key(signing: &DeviceKeypair, device_pub: &str) -> [u8; 32] {
+    let hk = Hkdf::<Sha256>::new(Some(CHRONICLE_MAC_SALT), signing.secret_bytes());
+    let mut okm = [0u8; 32];
+    hk.expand(device_pub.as_bytes(), &mut okm)
+        .expect("32-byte HKDF-SHA256 expand cannot fail");
+    okm
 }
 
 impl ChronicleState {
-    /// Read a chronicle state file.
-    pub fn load(path: &Path) -> std::io::Result<Self> {
-        let bytes = fs::read(path)?;
-        serde_json::from_slice(&bytes)
+    /// Compact, deterministic MAC preimage: the JSON of the state with the MAC
+    /// field cleared. Struct field order is fixed by `serde`, so this is
+    /// byte-stable across processes and versions.
+    fn mac_preimage(&self) -> std::io::Result<Vec<u8>> {
+        let mut cleared = self.clone();
+        cleared.state_mac = String::new();
+        serde_json::to_vec(&cleared)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
     }
 
+    /// Compute the integrity MAC (`hmac-sha256:<hex>`) over the state.
+    fn compute_state_mac(&self, mac_key: &[u8; 32]) -> std::io::Result<String> {
+        let preimage = self.mac_preimage()?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(mac_key).expect("HMAC accepts any key length");
+        mac.update(&preimage);
+        Ok(format!(
+            "{CHRONICLE_MAC_PREFIX}{}",
+            hex::encode(mac.finalize().into_bytes())
+        ))
+    }
+
+    /// Read and **authenticate** a chronicle state file (M4).
+    ///
+    /// Fails closed on:
+    /// - a missing `state_mac` (pre-M4 file) — accepting it would make
+    ///   MAC-stripping the tamper attack;
+    /// - an unknown MAC algorithm prefix (algorithm-confusion guard);
+    /// - a MAC that does not verify (tampered file, or a different device key).
+    pub fn load(path: &Path, mac_key: &[u8; 32]) -> std::io::Result<Self> {
+        let bytes = fs::read(path)?;
+        let state: Self = serde_json::from_slice(&bytes)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+        if state.state_mac.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "chronicle state has no integrity MAC (pre-M4 file); it cannot be \
+                 verified. Re-anchor the chronicle from your newest archive \
+                 (sequence + tip) or restore the state file from a trusted backup",
+            ));
+        }
+
+        let tag_hex = state
+            .state_mac
+            .strip_prefix(CHRONICLE_MAC_PREFIX)
+            .and_then(|h| hex::decode(h).ok())
+            .filter(|t| t.len() == 32)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "chronicle state MAC has an unsupported format (expected \
+                         '{CHRONICLE_MAC_PREFIX}<hex>, 32 bytes)"
+                    ),
+                )
+            })?;
+
+        let preimage = state.mac_preimage()?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(mac_key).expect("HMAC accepts any key length");
+        mac.update(&preimage);
+        mac.verify_slice(&tag_hex).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "chronicle state integrity check failed — the file was modified, \
+                 or was written under a different device key",
+            )
+        })?;
+
+        Ok(state)
+    }
+
     /// Atomically persist the chronicle state (temp file + rename; `0600` on
-    /// unix). Single-writer assumption holds — one device advances its own
-    /// chronicle; equivocation is caught by the platform witness ledger.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let json = serde_json::to_string_pretty(self)
+    /// unix), stamped with the integrity MAC (M4). Single-writer assumption
+    /// holds — one device advances its own chronicle; equivocation is caught
+    /// by the platform witness ledger.
+    pub fn save(&self, path: &Path, mac_key: &[u8; 32]) -> std::io::Result<()> {
+        let mut stamped = self.clone();
+        stamped.state_mac = self.compute_state_mac(mac_key)?;
+        let json = serde_json::to_string_pretty(&stamped)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let tmp = tmp_sibling(path);
         fs::write(&tmp, json.as_bytes())?;
@@ -347,25 +463,154 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sealedge_chron_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("device.chronicle");
+        let kp = DeviceKeypair::generate().unwrap();
+        let mac_key = chronicle_mac_key(&kp, "ed25519:AAAA");
         let st = ChronicleState {
             device_pub: "ed25519:AAAA".to_string(),
             sequence: 5,
             tip: format!("b3:{}", "a".repeat(64)),
             key_epoch: 2,
             updated_at: "2026-08-05T00:00:00Z".to_string(),
+            state_mac: String::new(),
         };
-        st.save(&path).unwrap();
-        let loaded = ChronicleState::load(&path).unwrap();
-        assert_eq!(loaded, st);
+        st.save(&path, &mac_key).unwrap();
+        let loaded = ChronicleState::load(&path, &mac_key).unwrap();
+        assert_eq!(loaded.device_pub, st.device_pub);
+        assert_eq!(loaded.sequence, st.sequence);
+        assert_eq!(loaded.tip, st.tip);
+        assert_eq!(loaded.key_epoch, st.key_epoch);
+        assert_eq!(loaded.updated_at, st.updated_at);
+        assert!(!loaded.state_mac.is_empty(), "loaded state carries its MAC");
         // The temp sibling must be gone after the atomic rename.
         assert!(!dir.join("device.chronicle.tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// M4: a state file written under one device key must not verify under
+    /// another — the MAC key is bound to the signing secret via HKDF.
+    #[test]
+    fn chronicle_state_rejects_wrong_key() {
+        let dir =
+            std::env::temp_dir().join(format!("sealedge_chron_wrongkey_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("device.chronicle");
+        let writer = DeviceKeypair::generate().unwrap();
+        let other = DeviceKeypair::generate().unwrap();
+        let st = ChronicleState {
+            device_pub: "ed25519:AAAA".to_string(),
+            sequence: 5,
+            tip: format!("b3:{}", "a".repeat(64)),
+            key_epoch: 0,
+            updated_at: "2026-08-05T00:00:00Z".to_string(),
+            state_mac: String::new(),
+        };
+        st.save(&path, &chronicle_mac_key(&writer, "ed25519:AAAA"))
+            .unwrap();
+        let err = ChronicleState::load(&path, &chronicle_mac_key(&other, "ed25519:AAAA"))
+            .expect_err("a different device key must not verify the MAC");
+        assert!(err.to_string().contains("integrity check failed"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M4: any field flip after save must fail verification — the MAC covers the
+    /// whole state, not just the tip.
+    #[test]
+    fn chronicle_state_rejects_tampered_fields() {
+        let dir =
+            std::env::temp_dir().join(format!("sealedge_chron_tamper_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("device.chronicle");
+        let kp = DeviceKeypair::generate().unwrap();
+        let mac_key = chronicle_mac_key(&kp, "ed25519:AAAA");
+        let st = ChronicleState {
+            device_pub: "ed25519:AAAA".to_string(),
+            sequence: 9,
+            tip: format!("b3:{}", "a".repeat(64)),
+            key_epoch: 1,
+            updated_at: "2026-08-05T00:00:00Z".to_string(),
+            state_mac: String::new(),
+        };
+        st.save(&path, &mac_key).unwrap();
+
+        // Roll the sequence back (the classic fork-enabling tamper) in the raw
+        // JSON, keeping the original MAC — verification must fail.
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let tampered = raw.replace("\"sequence\": 9", "\"sequence\": 4");
+        assert_ne!(raw, tampered, "tamper must actually change the file");
+        std::fs::write(&path, tampered).unwrap();
+        let err = ChronicleState::load(&path, &mac_key)
+            .expect_err("a rolled-back sequence must fail the MAC");
+        assert!(err.to_string().contains("integrity check failed"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M4: a pre-M4 state file (no `state_mac` field) parses but is refused —
+    /// accepting it would make MAC-stripping the tamper attack.
+    #[test]
+    fn chronicle_state_rejects_pre_m4_file() {
+        let dir = std::env::temp_dir().join(format!("sealedge_chron_prem4_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("device.chronicle");
+        std::fs::write(
+            &path,
+            "{\"device_pub\":\"ed25519:AAAA\",\"sequence\":3,\"tip\":\"b3:aa\",\"key_epoch\":0,\"updated_at\":\"t\"}",
+        )
+        .unwrap();
+        let kp = DeviceKeypair::generate().unwrap();
+        let err = ChronicleState::load(&path, &chronicle_mac_key(&kp, "ed25519:AAAA"))
+            .expect_err("a pre-M4 state file must be refused");
+        assert!(err.to_string().contains("no integrity MAC"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M4: an unknown MAC algorithm prefix must be refused rather than guessed
+    /// (algorithm-confusion guard).
+    #[test]
+    fn chronicle_state_rejects_unknown_mac_algorithm() {
+        let dir = std::env::temp_dir().join(format!("sealedge_chron_alg_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("device.chronicle");
+        let kp = DeviceKeypair::generate().unwrap();
+        let mac_key = chronicle_mac_key(&kp, "ed25519:AAAA");
+        let st = ChronicleState {
+            device_pub: "ed25519:AAAA".to_string(),
+            sequence: 1,
+            tip: "b3:aa".to_string(),
+            key_epoch: 0,
+            updated_at: "t".to_string(),
+            state_mac: "md5:deadbeef".to_string(),
+        };
+        std::fs::write(&path, serde_json::to_string_pretty(&st).unwrap()).unwrap();
+        let err = ChronicleState::load(&path, &mac_key)
+            .expect_err("an unknown MAC algorithm prefix must be refused");
+        assert!(err.to_string().contains("unsupported format"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The MAC key derivation must differ per identity (info = device_pub) and
+    /// per key (ikm = signing secret).
+    #[test]
+    fn chronicle_mac_key_is_identity_and_key_bound() {
+        let kp = DeviceKeypair::generate().unwrap();
+        let a = chronicle_mac_key(&kp, "ed25519:AAAA");
+        let b = chronicle_mac_key(&kp, "ed25519:BBBB");
+        assert_ne!(a, b, "different identities must derive different MAC keys");
+        let other = DeviceKeypair::generate().unwrap();
+        let c = chronicle_mac_key(&other, "ed25519:AAAA");
+        assert_ne!(
+            a, c,
+            "different signing keys must derive different MAC keys"
+        );
+    }
+
     #[test]
     fn chronicle_state_h1_era_loads_at_epoch_zero() {
-        // PN1: an H1-era state file has no `key_epoch`; it must load, defaulting to
-        // epoch 0, rather than fail to deserialize.
+        // PN1: an H1-era state document has no `key_epoch`; at the SERDE level it
+        // must deserialize, defaulting to epoch 0, rather than fail. (Full-file
+        // loads of pre-M4 documents are a different contract: `ChronicleState::load`
+        // rejects them for lacking a state MAC — see
+        // `chronicle_state_rejects_pre_m4_file`. This test pins only the field
+        // default that a future MAC-carrying epoch-0 file relies on.)
         let h1 = r#"{"device_pub":"ed25519:AAAA","sequence":3,"tip":"b3:aa","updated_at":"t"}"#;
         let st: ChronicleState = serde_json::from_str(h1).unwrap();
         assert_eq!(st.key_epoch, 0, "missing key_epoch defaults to genesis (0)");

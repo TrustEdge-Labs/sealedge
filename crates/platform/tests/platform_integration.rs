@@ -631,3 +631,125 @@ async fn test_rotation_lineage_closes_old_ledger() {
         200
     );
 }
+
+// ─── H2b: unregistered witness quota (POST /v1/witness) — live PostgreSQL ────
+
+/// Serializes tests that mutate process-global env vars, matching the
+/// convention in verify_integration.rs (cargo runs #[tokio::test]s in one
+/// process; set_var is process-global).
+static ENV_MUTEX: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// RAII guard: set `WITNESS_UNREGISTERED_QUOTA` and `WITNESS_RATE_LIMIT_RPS`
+/// for one test, restoring the prior values (or removing them) afterwards.
+/// The quota is read per Record decision and the rate limit at router
+/// construction, so BOTH must be set before `create_test_app`.
+struct QuotaEnvGuard {
+    prev_quota: Option<String>,
+    prev_rps: Option<String>,
+}
+
+impl QuotaEnvGuard {
+    /// `quota`: unregistered-key witness quota. `rps`: witness bucket rate —
+    /// raised so the test's own request volume is not throttled by H2a before
+    /// the quota logic under test is reached.
+    fn set(quota: i64, rps: u32) -> Self {
+        let prev_quota = std::env::var("WITNESS_UNREGISTERED_QUOTA").ok();
+        let prev_rps = std::env::var("WITNESS_RATE_LIMIT_RPS").ok();
+        // SAFETY: this is the only env-MUTATING test in this binary, so the
+        // write is serialized by ENV_MUTEX. Tests that merely READ these vars
+        // run unlocked; their assertions do not depend on the values set here
+        // (none of them records a third unregistered row). The app under test
+        // is created after the set and dropped before the restore.
+        unsafe {
+            std::env::set_var("WITNESS_UNREGISTERED_QUOTA", quota.to_string());
+            std::env::set_var("WITNESS_RATE_LIMIT_RPS", rps.to_string());
+        }
+        Self {
+            prev_quota,
+            prev_rps,
+        }
+    }
+}
+
+impl Drop for QuotaEnvGuard {
+    fn drop(&mut self) {
+        // SAFETY: same single-writer discipline as set(); Drop runs on the
+        // test thread while the ENV_MUTEX is still held by the test.
+        unsafe {
+            match &self.prev_quota {
+                Some(v) => std::env::set_var("WITNESS_UNREGISTERED_QUOTA", v),
+                None => std::env::remove_var("WITNESS_UNREGISTERED_QUOTA"),
+            }
+            match &self.prev_rps {
+                Some(v) => std::env::set_var("WITNESS_RATE_LIMIT_RPS", v),
+                None => std::env::remove_var("WITNESS_RATE_LIMIT_RPS"),
+            }
+        }
+    }
+}
+
+/// H2b: an unregistered key gets a bounded witness trial. With the quota set to
+/// 3, the first three records land, the fourth is refused (429) with the
+/// register-to-continue message — and an already-witnessed tip still replays
+/// (200) at quota, because a replay adds no ledger row. A REGISTERED device
+/// is exempt: it records past the quota unimpeded.
+#[tokio::test]
+#[ignore]
+async fn test_witness_unregistered_quota() {
+    // set_var is process-global: serialize against other env-mutating tests.
+    let _env_lock = ENV_MUTEX.lock().await;
+
+    let (pool, _org_id, token) = setup_test_db().await;
+    // Quota=3 for this test; witness bucket raised to 1000 rps so H2a's
+    // limiter (default 5, burst 5) does not 429 the test's own ~10 requests
+    // before the quota logic under test is reached.
+    let _guard = QuotaEnvGuard::set(3, 1000);
+    let server = TestServer::new(create_test_app(pool)).unwrap();
+
+    let kp = sealedge_core::DeviceKeypair::generate().unwrap();
+    let ts = "2026-08-05T00:00:00Z";
+
+    // Records 1..=3 land.
+    for seq in 0..3u64 {
+        let r = sealedge_core::WitnessRequest::create_signed(&kp, seq, &format!("b3:q{seq}"), ts)
+            .unwrap();
+        assert_eq!(
+            server.post("/v1/witness").json(&r).await.status_code(),
+            200,
+            "unregistered record {seq} must land within the quota"
+        );
+    }
+
+    // Record 4 exceeds the quota → 429, with the actionable message.
+    let over = sealedge_core::WitnessRequest::create_signed(&kp, 3, "b3:over", ts).unwrap();
+    let resp = server.post("/v1/witness").json(&over).await;
+    assert_eq!(resp.status_code(), 429);
+    assert!(
+        resp.text().contains("register the device"),
+        "429 body should say how to continue: {}",
+        resp.text()
+    );
+
+    // Idempotent replay of an already-witnessed tip still works at quota.
+    let r0 = sealedge_core::WitnessRequest::create_signed(&kp, 0, "b3:q0", ts).unwrap();
+    assert_eq!(
+        server.post("/v1/witness").json(&r0).await.status_code(),
+        200,
+        "replay must stay available at quota (it adds no row)"
+    );
+
+    // Registered devices are exempt: same ledger, past the quota, still records.
+    let reg_kp = sealedge_core::DeviceKeypair::generate().unwrap();
+    let _id = register(&server, &token, "dev-quota", &reg_kp.public).await;
+    for seq in 0..5u64 {
+        let r =
+            sealedge_core::WitnessRequest::create_signed(&reg_kp, seq, &format!("b3:r{seq}"), ts)
+                .unwrap();
+        assert_eq!(
+            server.post("/v1/witness").json(&r).await.status_code(),
+            200,
+            "registered key seq {seq} must not be quota-limited"
+        );
+    }
+}

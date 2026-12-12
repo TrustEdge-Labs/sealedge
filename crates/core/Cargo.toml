@@ -81,6 +81,9 @@ sealedge-types = { workspace = true }
 # Named explicitly because transport/tcp.rs constructs bytes::Bytes for the
 # LengthDelimitedCodec sink (tokio-util 0.7.20 made a bare conversion ambiguous).
 bytes = "1"
+# HMAC-SHA256 for the chronicle-state integrity MAC (M4). Same RustCrypto
+# generation as sha2; already in the lockfile transitively.
+hmac = "0.12"
 sha2 = "0.10"
 tokio = { version = "1.0", features = ["io-util", "net", "fs", "sync", "time", "rt-multi-thread", "macros", "signal"] }
 tokio-util = { version = "0.7", features = ["codec"] }

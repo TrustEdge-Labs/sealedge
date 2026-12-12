@@ -28,7 +28,7 @@ pub enum ManifestFormatError {
 
 /// Metadata for the `generic` profile.  All content-specific fields are
 /// optional; `started_at` and `ended_at` are the only required timestamps.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GenericMetadata {
     pub started_at: String,
     pub ended_at: String,
@@ -46,7 +46,7 @@ pub struct GenericMetadata {
 }
 
 /// Metadata for the `cam.video` profile.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
 pub struct CamVideoMetadata {
     pub started_at: String,
     pub ended_at: String,
@@ -60,7 +60,7 @@ pub struct CamVideoMetadata {
 ///
 /// The `unit` and `sensor_model` fields are required and unambiguously
 /// distinguish this variant from `Generic` during untagged deserialization.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
 pub struct SensorMetadata {
     pub started_at: String,
     pub ended_at: String,
@@ -81,7 +81,7 @@ pub struct SensorMetadata {
 ///
 /// The `bit_depth` and `channels` fields are required and unambiguously
 /// distinguish this variant from `Generic` during untagged deserialization.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
 pub struct AudioMetadata {
     pub started_at: String,
     pub ended_at: String,
@@ -95,7 +95,7 @@ pub struct AudioMetadata {
 ///
 /// The `application` and `host` fields are required and unambiguously
 /// distinguish this variant from `Generic` during untagged deserialization.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
 pub struct LogMetadata {
     pub started_at: String,
     pub ended_at: String,
@@ -115,7 +115,7 @@ pub struct LogMetadata {
 /// - `Audio`: `bit_depth`, `channels`
 /// - `Log`: `application`, `host`
 /// - `Generic`: catch-all with all optional fields
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ProfileMetadata {
     CamVideo(CamVideoMetadata),
@@ -128,7 +128,7 @@ pub enum ProfileMetadata {
 // ─── Supporting structs (unchanged) ──────────────────────────────────────────
 
 /// Device information embedded in the manifest.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub id: String,
     pub model: String,
@@ -148,14 +148,14 @@ pub struct DeviceInfo {
 }
 
 /// Chunk configuration for the archive.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkInfo {
     pub size_bytes: u64,
     pub duration_seconds: f64,
 }
 
 /// Individual segment information within the archive.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
 pub struct SegmentInfo {
     pub chunk_file: String,
     pub blake3_hash: String,
@@ -210,7 +210,7 @@ pub struct EncryptionBlock {
 /// Profile-agnostic manifest for a `.trst` archive.
 ///
 /// Supports `"generic"` and `"cam.video"` profiles via the `metadata` field.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
 pub struct TrstManifest {
     pub trst_version: String,
     pub profile: String,
@@ -315,6 +315,30 @@ impl TrstManifest {
         Ok(json_string.into_bytes())
     }
 
+    /// Format an f64 for the canonical form, verifying it survives a
+    /// serde_json parse unchanged.
+    ///
+    /// L3's round-trip property test found that Display's full-decimal
+    /// expansion of extreme values (e.g. `4.2232371938861134e201` expands to
+    /// 202 digits) is NOT parsed back exactly by serde_json's float parser:
+    /// the value would silently drift between what the signer held in memory
+    /// and what any verifier reconstructs, breaking the canonical-bytes fixed
+    /// point (digest mismatch). Refusing such values at canonicalization time
+    /// keeps the format sound — every value that IS representable keeps its
+    /// existing byte form, so all existing archives verify unchanged.
+    fn canonical_float(v: f64) -> Result<String, ManifestFormatError> {
+        let s = format!("{v}");
+        let back: f64 = serde_json::from_str(&s)
+            .map_err(|e| ManifestFormatError::InvalidField(format!("float {s}: {e}")))?;
+        if back != v {
+            return Err(ManifestFormatError::InvalidField(format!(
+                "float value {s} is not canonically representable \
+                 (serde_json round-trip drifts); refusing to sign"
+            )));
+        }
+        Ok(s)
+    }
+
     /// Build a deterministically-ordered JSON string for a manifest.
     fn serialize_canonical(manifest: &TrstManifest) -> Result<String, ManifestFormatError> {
         let mut result = String::from("{");
@@ -379,7 +403,7 @@ impl TrstManifest {
                     ",\"timezone\":{}",
                     serde_json::to_string(&m.timezone)?
                 ));
-                result.push_str(&format!(",\"fps\":{}", m.fps));
+                result.push_str(&format!(",\"fps\":{}", Self::canonical_float(m.fps)?));
                 result.push_str(&format!(
                     ",\"resolution\":{}",
                     serde_json::to_string(&m.resolution)?
@@ -397,20 +421,23 @@ impl TrstManifest {
                     ",\"ended_at\":{}",
                     serde_json::to_string(&m.ended_at)?
                 ));
-                result.push_str(&format!(",\"sample_rate_hz\":{}", m.sample_rate_hz));
+                result.push_str(&format!(
+                    ",\"sample_rate_hz\":{}",
+                    Self::canonical_float(m.sample_rate_hz)?
+                ));
                 result.push_str(&format!(",\"unit\":{}", serde_json::to_string(&m.unit)?));
                 result.push_str(&format!(
                     ",\"sensor_model\":{}",
                     serde_json::to_string(&m.sensor_model)?
                 ));
                 if let Some(lat) = m.latitude {
-                    result.push_str(&format!(",\"latitude\":{lat}"));
+                    result.push_str(&format!(",\"latitude\":{}", Self::canonical_float(lat)?));
                 }
                 if let Some(lon) = m.longitude {
-                    result.push_str(&format!(",\"longitude\":{lon}"));
+                    result.push_str(&format!(",\"longitude\":{}", Self::canonical_float(lon)?));
                 }
                 if let Some(alt) = m.altitude {
-                    result.push_str(&format!(",\"altitude\":{alt}"));
+                    result.push_str(&format!(",\"altitude\":{}", Self::canonical_float(alt)?));
                 }
                 if !m.labels.is_empty() {
                     // BTreeMap guarantees sorted keys
@@ -520,7 +547,7 @@ impl TrstManifest {
         result.push_str(&format!("\"size_bytes\":{}", manifest.chunk.size_bytes));
         result.push_str(&format!(
             ",\"duration_seconds\":{}",
-            manifest.chunk.duration_seconds
+            Self::canonical_float(manifest.chunk.duration_seconds)?
         ));
         result.push('}');
 
@@ -545,7 +572,7 @@ impl TrstManifest {
             ));
             result.push_str(&format!(
                 ",\"duration_seconds\":{}",
-                segment.duration_seconds
+                Self::canonical_float(segment.duration_seconds)?
             ));
             result.push_str(&format!(
                 ",\"continuity_hash\":{}",
@@ -1957,5 +1984,334 @@ mod tests {
         let no_epoch = json.replace(",\"key_epoch\":5", "");
         let round2: TrstManifest = serde_json::from_str(&no_epoch).unwrap();
         assert_eq!(round2.device.key_epoch, None);
+    }
+
+    // ─── L3: canonical round-trip property, all five profiles ────────────────
+
+    /// Deterministic splitmix64 PRNG — no external test dependency, and a
+    /// failing seed is a reproducible bug report.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+
+        fn chance(&mut self, n: u64) -> bool {
+            self.below(n) == 0
+        }
+    }
+
+    /// Random string over a hostile alphabet: quotes, backslashes, control
+    /// characters, astral-plane unicode, JSON delimiters — everything that
+    /// exercises serde_json escaping on both the write and the parse side.
+    fn rand_string(rng: &mut Rng) -> String {
+        const ALPHABET: &[&str] = &[
+            "a",
+            "Z",
+            "0",
+            "9",
+            " ",
+            "\"",
+            "\\",
+            "/",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\u{7}",  // BEL — serde escapes as \u0007
+            "\u{1f}", // control char
+            "é",
+            "ß",
+            "Ω",
+            "😀",
+            "🦀",
+            "中",
+            "\u{A0}",
+            "b3:0123456789abcdef",
+            "ed25519:AAAA",
+            "x25519:BBBB",
+            "0.2.0",
+        ];
+        let len = (rng.below(12) + 1) as usize;
+        (0..len)
+            .map(|_| ALPHABET[rng.below(ALPHABET.len() as u64) as usize].to_string())
+            .collect()
+    }
+
+    /// Random FINITE f64: integer-valued floats (which the canonical printer
+    /// renders without a decimal point), exact binary fractions, negatives,
+    /// full-mantissa bit patterns, and the u64/i64 boundary magnitudes. Not
+    /// every finite value survives canonicalization: Display expands extreme
+    /// values into long decimal strings that serde_json's float parser cannot
+    /// always parse back exactly, and `canonical_float` refuses those
+    /// (fail-closed). The property below therefore asserts round-trip only for
+    /// values the canonicalizer accepts, and the refusal path is itself
+    /// asserted deterministically.
+    fn rand_f64(rng: &mut Rng) -> f64 {
+        loop {
+            let candidate = match rng.below(6) {
+                0 => rng.below(1000) as f64,
+                1 => rng.below(1_000_000) as f64 / 8.0,
+                2 => -(rng.below(1000) as f64),
+                3 => f64::from_bits(rng.next()),
+                4 => u64::MAX as f64,
+                _ => i64::MIN as f64,
+            };
+            if candidate.is_finite() {
+                return candidate;
+            }
+        }
+    }
+
+    /// Random u64 across the full range, including the boundaries.
+    fn rand_u64(rng: &mut Rng) -> u64 {
+        match rng.below(4) {
+            0 => 0,
+            1 => u64::MAX,
+            2 => u32::MAX as u64,
+            _ => rng.next(),
+        }
+    }
+
+    /// Build a fully randomized manifest for one profile. Every string-bearing
+    /// and number-bearing field is randomized; optional fields are present with
+    /// varying probability so both branches of every `if let Some` in the
+    /// canonicalizer are exercised.
+    fn rand_manifest(profile: &str, rng: &mut Rng) -> TrstManifest {
+        let mut m = match profile {
+            "cam.video" => TrstManifest::new_cam_video(),
+            "sensor" => TrstManifest::new_sensor(),
+            "audio" => TrstManifest::new_audio(),
+            "log" => TrstManifest::new_log(),
+            _ => TrstManifest::new(),
+        };
+
+        m.trst_version = rand_string(rng);
+        m.profile = profile.to_string();
+        m.device.id = rand_string(rng);
+        m.device.model = rand_string(rng);
+        m.device.firmware_version = rand_string(rng);
+        m.device.public_key = rand_string(rng);
+        m.device.key_agreement_public = rng.chance(2).then(|| rand_string(rng));
+        // Some(0) is a documented canonicalization quirk: it is ELIDED (epoch-0
+        // archives canonicalize byte-identically to pre-Phase-2), so it must
+        // parse back as None. The normalizer below encodes that contract.
+        m.device.key_epoch = match rng.below(3) {
+            0 => None,
+            1 => Some(0),
+            _ => Some(rng.below(4) as u32 + 1),
+        };
+
+        match &mut m.metadata {
+            ProfileMetadata::CamVideo(meta) => {
+                meta.started_at = rand_string(rng);
+                meta.ended_at = rand_string(rng);
+                meta.timezone = rand_string(rng);
+                meta.fps = rand_f64(rng);
+                meta.resolution = rand_string(rng);
+                meta.codec = rand_string(rng);
+            }
+            ProfileMetadata::Sensor(meta) => {
+                meta.started_at = rand_string(rng);
+                meta.ended_at = rand_string(rng);
+                meta.sample_rate_hz = rand_f64(rng);
+                meta.unit = rand_string(rng);
+                meta.sensor_model = rand_string(rng);
+                meta.latitude = rng.chance(2).then(|| rand_f64(rng));
+                meta.longitude = rng.chance(2).then(|| rand_f64(rng));
+                meta.altitude = rng.chance(2).then(|| rand_f64(rng));
+                for _ in 0..rng.below(4) {
+                    meta.labels.insert(rand_string(rng), rand_string(rng));
+                }
+            }
+            ProfileMetadata::Audio(meta) => {
+                meta.started_at = rand_string(rng);
+                meta.ended_at = rand_string(rng);
+                meta.sample_rate_hz = rng.below(u32::MAX as u64) as u32;
+                meta.bit_depth = rng.below(64) as u16;
+                meta.channels = rng.below(64) as u8;
+                meta.codec = rand_string(rng);
+            }
+            ProfileMetadata::Log(meta) => {
+                meta.started_at = rand_string(rng);
+                meta.ended_at = rand_string(rng);
+                meta.application = rand_string(rng);
+                meta.host = rand_string(rng);
+                meta.log_level = rand_string(rng);
+                meta.log_format = rand_string(rng);
+            }
+            ProfileMetadata::Generic(meta) => {
+                meta.started_at = rand_string(rng);
+                meta.ended_at = rand_string(rng);
+                meta.data_type = rng.chance(2).then(|| rand_string(rng));
+                meta.source = rng.chance(2).then(|| rand_string(rng));
+                meta.description = rng.chance(2).then(|| rand_string(rng));
+                meta.mime_type = rng.chance(2).then(|| rand_string(rng));
+                for _ in 0..rng.below(4) {
+                    meta.labels.insert(rand_string(rng), rand_string(rng));
+                }
+            }
+        }
+
+        m.chunk.size_bytes = rand_u64(rng);
+        m.chunk.duration_seconds = rand_f64(rng);
+
+        for _ in 0..rng.below(5) {
+            m.segments.push(SegmentInfo {
+                chunk_file: rand_string(rng),
+                blake3_hash: rand_string(rng),
+                start_time: rand_string(rng),
+                duration_seconds: rand_f64(rng),
+                continuity_hash: rand_string(rng),
+            });
+        }
+        for _ in 0..rng.below(4) {
+            m.claims.push(rand_string(rng));
+        }
+
+        if rng.chance(2) {
+            let recipients = (0..rng.below(3) + 1)
+                .map(|_| RecipientEntry {
+                    recipient_id: rand_string(rng),
+                    recipient_pub: rand_string(rng),
+                    enc: rand_string(rng),
+                    wrapped_cek: rand_string(rng),
+                })
+                .collect();
+            m.encryption = Some(EncryptionBlock {
+                content_aead: rand_string(rng),
+                hpke: HpkeSuite {
+                    kem: rand_string(rng),
+                    kdf: rand_string(rng),
+                    aead: rand_string(rng),
+                },
+                recipients,
+            });
+        }
+
+        m.sequence = match rng.below(3) {
+            0 => None,
+            1 => Some(0),
+            _ => Some(rand_u64(rng)),
+        };
+        m.prev_archive_hash = rng.chance(2).then(|| rand_string(rng));
+        m.signature = rng.chance(2).then(|| rand_string(rng));
+        m
+    }
+
+    /// The post-round-trip expectation of a source manifest: the signature is
+    /// excluded from canonical bytes (so it parses back as None), and
+    /// `key_epoch: Some(0)` is elided by the canonicalizer (so it parses back
+    /// as None). Both are documented format contracts, not round-trip bugs.
+    fn normalized_for_round_trip(m: &TrstManifest) -> TrstManifest {
+        let mut n = m.clone();
+        n.signature = None;
+        if n.device.key_epoch == Some(0) {
+            n.device.key_epoch = None;
+        }
+        n
+    }
+
+    /// L3 regression (found by the round-trip property test): serde_json's
+    /// float parser does not round-trip Display's full-decimal expansion of
+    /// extreme values — 4.2232371938861134e201 expands to 202 digits and
+    /// parses back one digit short. The canonicalizer must refuse such values
+    /// rather than emit bytes whose reconstructed value silently drifts from
+    /// what the signer held (a canonical-bytes fixed-point break).
+    #[test]
+    fn canonical_float_refuses_non_representable_values() {
+        let mut m = TrstManifest::new_cam_video();
+        if let ProfileMetadata::CamVideo(ref mut meta) = m.metadata {
+            meta.fps = 4.2232371938861134e201;
+        }
+        let err = m
+            .to_canonical_bytes()
+            .expect_err("poison float must be refused, not silently drifted");
+        assert!(err.to_string().contains("not canonically representable"));
+
+        // The same value in a segment field is refused too (all f64 fields go
+        // through the checked formatter).
+        let mut m2 = TrstManifest::new();
+        m2.segments.push(SegmentInfo {
+            chunk_file: "00000.bin".to_string(),
+            blake3_hash: "abc".to_string(),
+            start_time: "t".to_string(),
+            duration_seconds: 4.2232371938861134e201,
+            continuity_hash: "def".to_string(),
+        });
+        assert!(
+            m2.to_canonical_bytes().is_err(),
+            "poison float in a segment must also be refused"
+        );
+
+        // Ordinary values keep their existing byte form (no .0 suffix drift):
+        // the checked formatter is byte-identical to the old Display output.
+        let mut m3 = TrstManifest::new_cam_video();
+        if let ProfileMetadata::CamVideo(ref mut meta) = m3.metadata {
+            meta.fps = 29.97;
+        }
+        let bytes = m3.to_canonical_bytes().unwrap();
+        assert!(
+            String::from_utf8(bytes).unwrap().contains("\"fps\":29.97"),
+            "representable floats must keep their Display byte form"
+        );
+    }
+
+    /// L3: for all five profiles, canonical bytes must (1) parse back into the
+    /// semantically identical manifest and (2) be a canonicalization fixed
+    /// point — re-canonicalizing the parsed manifest reproduces the identical
+    /// bytes. Any drift breaks signature verification (bytes covered by the
+    /// Ed25519 signature would differ from the bytes a verifier reconstructs).
+    #[test]
+    fn canonical_round_trip_is_stable_all_profiles() {
+        const ITERATIONS: u64 = 200;
+        for profile in ["generic", "cam.video", "sensor", "audio", "log"] {
+            for seed in 0..ITERATIONS {
+                let mut rng = Rng(seed ^ (profile.len() as u64).wrapping_mul(0x9E37_79B9));
+                let m = rand_manifest(profile, &mut rng);
+
+                // A float whose Display expansion serde_json cannot parse back
+                // exactly is REFUSED by the canonicalizer (sound fail-closed);
+                // such seeds exercise the refusal path and are skipped here.
+                let bytes = match m.to_canonical_bytes() {
+                    Ok(b) => b,
+                    Err(first) => {
+                        assert!(
+                            m.to_canonical_bytes().is_err(),
+                            "profile {profile} seed {seed}: refusal must be \
+                             deterministic (first error: {first})"
+                        );
+                        continue;
+                    }
+                };
+
+                let parsed: TrstManifest = serde_json::from_slice(&bytes)
+                    .unwrap_or_else(|e| panic!("profile {profile} seed {seed}: {e}"));
+                assert_eq!(
+                    parsed,
+                    normalized_for_round_trip(&m),
+                    "profile {profile} seed {seed}: round trip must preserve the manifest"
+                );
+
+                let bytes2 = parsed
+                    .to_canonical_bytes()
+                    .unwrap_or_else(|e| panic!("profile {profile} seed {seed}: {e}"));
+                assert_eq!(
+                    bytes, bytes2,
+                    "profile {profile} seed {seed}: canonical bytes must be a fixed point"
+                );
+            }
+        }
     }
 }
