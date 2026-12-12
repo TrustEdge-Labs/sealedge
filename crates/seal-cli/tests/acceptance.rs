@@ -15,7 +15,6 @@ use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use p256::ecdsa::signature::Signer as P256Signer;
 use predicates::str::contains;
-use rand_core::OsRng;
 use sealedge_core::TrstManifest;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -224,8 +223,7 @@ fn acceptance_a5_wrong_key() {
     let tempdir = TempDir::new().unwrap();
     let (archive, _device_pub) = wrap_archive(&tempdir);
 
-    let mut rng = OsRng;
-    let wrong_key = SigningKey::generate(&mut rng);
+    let wrong_key = SigningKey::generate(&mut sealedge_core::os_rng());
     let verifying_key: VerifyingKey = wrong_key.verifying_key();
     let wrong_pub = format!(
         "ed25519:{}",
@@ -1016,7 +1014,7 @@ fn acceptance_verify_ecdsa_p256() {
     let mut manifest: TrstManifest = serde_json::from_str(&manifest_json).unwrap();
 
     // Generate a new P-256 signing key
-    let p256_signing_key = p256::ecdsa::SigningKey::random(&mut OsRng);
+    let p256_signing_key = p256::ecdsa::SigningKey::random(&mut rand_core06::OsRng);
 
     // Replace the manifest signature with P-256 (also updates manifest.device.public_key)
     resign_manifest_p256(&archive, &p256_signing_key, &mut manifest);
@@ -1118,11 +1116,11 @@ fn acceptance_verify_ecdsa_p256_wrong_key() {
     let mut manifest: TrstManifest = serde_json::from_str(&manifest_json).unwrap();
 
     // Sign with one P-256 key
-    let p256_signing_key = p256::ecdsa::SigningKey::random(&mut OsRng);
+    let p256_signing_key = p256::ecdsa::SigningKey::random(&mut rand_core06::OsRng);
     resign_manifest_p256(&archive, &p256_signing_key, &mut manifest);
 
     // Verify with a different (wrong) P-256 public key
-    let wrong_key = p256::ecdsa::SigningKey::random(&mut OsRng);
+    let wrong_key = p256::ecdsa::SigningKey::random(&mut rand_core06::OsRng);
     let wrong_verifying_key = wrong_key.verifying_key();
     let wrong_pub_bytes = wrong_verifying_key.to_encoded_point(false);
     let wrong_pub_str = format!("ecdsa-p256:{}", b64_std(wrong_pub_bytes.as_bytes()));

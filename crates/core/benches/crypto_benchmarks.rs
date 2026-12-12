@@ -30,7 +30,7 @@ fn bench_aes_gcm_encryption(c: &mut Criterion) {
         aead::{Aead, AeadCore, OsRng},
         Aes256Gcm, KeyInit,
     };
-    use rand_core::RngCore;
+    use rand_core06::RngCore;
 
     let mut group = c.benchmark_group("aes_gcm_encryption");
 
@@ -62,7 +62,7 @@ fn bench_aes_gcm_decryption(c: &mut Criterion) {
         aead::{Aead, AeadCore, OsRng},
         Aes256Gcm, KeyInit,
     };
-    use rand_core::RngCore;
+    use rand_core06::RngCore;
 
     let mut group = c.benchmark_group("aes_gcm_decryption");
 
@@ -99,12 +99,11 @@ fn bench_aes_gcm_decryption(c: &mut Criterion) {
 /// Benchmark Ed25519 signature generation
 fn bench_ed25519_signing(c: &mut Criterion) {
     use ed25519_dalek::{Signature, Signer, SigningKey};
-    use rand_core::OsRng;
 
     let mut group = c.benchmark_group("ed25519_signing");
 
     // Generate a keypair for benchmarking
-    let keypair = SigningKey::generate(&mut OsRng);
+    let keypair = SigningKey::generate(&mut sealedge_core::os_rng());
 
     for &size in SIZES {
         let data = generate_test_data(size);
@@ -123,11 +122,10 @@ fn bench_ed25519_signing(c: &mut Criterion) {
 /// Benchmark Ed25519 verification performance
 fn bench_ed25519_verification(c: &mut Criterion) {
     use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-    use rand_core::OsRng;
 
     let mut group = c.benchmark_group("ed25519_verification");
 
-    let keypair = SigningKey::generate(&mut OsRng);
+    let keypair = SigningKey::generate(&mut sealedge_core::os_rng());
     let public_key: VerifyingKey = keypair.verifying_key();
 
     for &size in SIZES {
@@ -154,7 +152,7 @@ fn bench_p256_signing(c: &mut Criterion) {
         ecdsa::{Signature, SigningKey},
         SecretKey,
     };
-    use rand_core::OsRng;
+    use rand_core06::OsRng;
 
     let mut group = c.benchmark_group("p256_ecdsa_signing");
 
@@ -182,7 +180,7 @@ fn bench_p256_verification(c: &mut Criterion) {
         ecdsa::{Signature, SigningKey, VerifyingKey},
         SecretKey,
     };
-    use rand_core::OsRng;
+    use rand_core06::OsRng;
 
     let mut group = c.benchmark_group("p256_ecdsa_verification");
 

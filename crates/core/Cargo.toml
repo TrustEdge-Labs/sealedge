@@ -56,13 +56,22 @@ ed25519-dalek = { workspace = true }
 git2 = { workspace = true, optional = true }
 hex = { workspace = true }
 hkdf = { workspace = true }
-# HPKE (RFC 9180) for per-archive CEK wrapping (C4). Pinned to 0.12 to match the
-# workspace RustCrypto generation (rand_core 0.6, x25519-dalek 2, aes-gcm 0.10,
-# chacha 0.10, sha2 0.10) — avoids pulling a duplicate crypto-crate generation.
-hpke = { version = "0.12", default-features = false, features = ["alloc", "x25519"] }
-# rand_core-0.6-compatible ChaCha CSPRNG for deterministic seed/test mode HPKE
-# (M2). Matches hpke 0.12's rand_core generation; already in the lockfile.
-rand_chacha = "0.3"
+# HPKE (RFC 9180) for per-archive CEK wrapping (C4). 0.15 tracks the dalek-3
+# crypto generation (x25519-dalek 3, curve25519-dalek 5, rand_core 0.10) —
+# the generation that clears RUSTSEC-2026-0620. `chacha` is the production
+# CEK-wrap AEAD; `aes` is only exercised by the RFC 9180 KAT test (AesGcm128).
+# The workspace's own RustCrypto AEAD generation (aead 0.5, aes-gcm 0.10,
+# chacha20poly1305 0.10, sha2 0.10) stays on the old line for now and unifies
+# in the separate RustCrypto-0.14 migration batch.
+hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "chacha", "aes"] }
+# rand_core-0.10-compatible ChaCha CSPRNG for deterministic seed/test mode HPKE
+# (M2). Matches hpke 0.15's rand_core generation.
+rand_chacha = "0.10"
+# OS entropy for the rand_core-0.10 generation: rand_core 0.10 dropped its
+# built-in OsRng; getrandom 0.4's SysRng implements its traits (via `sys_rng`).
+# On wasm32-unknown-unknown the `wasm_js` backend is activated by the wasm
+# crates (crates/wasm), mirroring the existing getrandom 0.2/0.3 pattern.
+getrandom = { version = "0.4", features = ["sys_rng"] }
 keyring = { workspace = true, optional = true }
 num-traits = { workspace = true }
 p256 = { workspace = true, features = ["ecdh"] }
@@ -70,6 +79,9 @@ pbkdf2 = { workspace = true }
 yubikey = { version = "0.7", optional = true }
 rand = { workspace = true }
 rand_core = { workspace = true }
+# Legacy rand_core 0.6 OS RNG for p256 0.13 / rsa 0.9 key generation (their
+# RNG traits are the 0.6 generation until the RustCrypto-0.14 migration).
+rand_core06 = { workspace = true }
 rsa = { workspace = true }
 serde = { workspace = true }
 serde_bytes = { workspace = true }

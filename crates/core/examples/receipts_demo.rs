@@ -13,7 +13,7 @@
 
 use anyhow::Result;
 use ed25519_dalek::SigningKey;
-use rand_core::OsRng;
+use sealedge_core::os_rng;
 use sealedge_core::{assign_receipt, create_receipt, signature_continuity_screen};
 
 fn main() -> Result<()> {
@@ -21,9 +21,9 @@ fn main() -> Result<()> {
 
     // Create our characters (signing keys)
     println!("👥 Setting up our office characters...");
-    let alice_key = SigningKey::generate(&mut OsRng);
-    let bob_key = SigningKey::generate(&mut OsRng);
-    let charlie_key = SigningKey::generate(&mut OsRng);
+    let alice_key = SigningKey::generate(&mut os_rng());
+    let bob_key = SigningKey::generate(&mut os_rng());
+    let charlie_key = SigningKey::generate(&mut os_rng());
 
     println!(
         "   Alice (Issuer): {}",

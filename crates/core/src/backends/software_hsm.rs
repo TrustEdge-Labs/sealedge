@@ -39,7 +39,9 @@ use p256::{
     PublicKey as P256PublicKey, SecretKey as P256SecretKey,
 };
 use pbkdf2::pbkdf2_hmac;
-use rand_core::{OsRng, RngCore};
+use rand_core::Rng;
+
+use crate::crypto::os_rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::collections::HashMap;
@@ -223,7 +225,7 @@ impl SoftwareHsmBackend {
     /// then writes `salt(32) || nonce(12) || ciphertext` to the file.
     fn encrypt_private_key(&self, path: &Path, key_bytes: &[u8]) -> Result<()> {
         let mut salt = [0u8; SALT_LEN];
-        OsRng.fill_bytes(&mut salt);
+        os_rng().fill_bytes(&mut salt);
 
         let mut derived_key = [0u8; 32];
         pbkdf2_hmac::<Sha256>(
@@ -237,7 +239,7 @@ impl SoftwareHsmBackend {
             .map_err(|e| anyhow::anyhow!("Failed to create AES cipher: {}", e))?;
 
         let mut nonce_bytes = [0u8; AES_NONCE_LEN];
-        OsRng.fill_bytes(&mut nonce_bytes);
+        os_rng().fill_bytes(&mut nonce_bytes);
         let nonce = Nonce::from_slice(&nonce_bytes);
 
         let ciphertext = cipher
@@ -315,7 +317,7 @@ impl SoftwareHsmBackend {
 
         match algorithm {
             AsymmetricAlgorithm::Ed25519 => {
-                let signing_key = SigningKey::generate(&mut OsRng);
+                let signing_key = SigningKey::generate(&mut os_rng());
                 let verifying_key = signing_key.verifying_key();
 
                 // Store private key encrypted with passphrase
@@ -327,7 +329,7 @@ impl SoftwareHsmBackend {
                     .context("Failed to write Ed25519 public key")?;
             }
             AsymmetricAlgorithm::EcdsaP256 => {
-                let secret_key = P256SecretKey::random(&mut OsRng);
+                let secret_key = P256SecretKey::random(&mut rand_core06::OsRng);
                 let public_key = secret_key.public_key();
 
                 // Store private key encrypted with passphrase

@@ -154,10 +154,10 @@ impl KeyPair {
 
     /// Generate an Ed25519 key pair
     fn generate_ed25519() -> Result<Self> {
+        use crate::crypto::os_rng;
         use ed25519_dalek::SigningKey;
-        use rand_core::OsRng;
 
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
         let verifying_key = signing_key.verifying_key();
 
         let private = PrivateKey::new(
@@ -177,7 +177,8 @@ impl KeyPair {
     fn generate_ecdsa_p256() -> Result<Self> {
         use p256::elliptic_curve::sec1::ToEncodedPoint;
         use p256::SecretKey;
-        use rand_core::OsRng;
+        // p256 0.13's RNG traits are the rand_core-0.6 generation.
+        use rand_core06::OsRng;
 
         let secret_key = SecretKey::random(&mut OsRng);
         let public_key = secret_key.public_key();
@@ -197,7 +198,8 @@ impl KeyPair {
 
     /// Generate an RSA key pair
     fn generate_rsa(bits: usize) -> Result<Self> {
-        use rand_core::OsRng;
+        // rsa 0.9's RNG traits are the rand_core-0.6 generation.
+        use rand_core06::OsRng;
         use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
         use rsa::{RsaPrivateKey, RsaPublicKey};
 
@@ -300,7 +302,7 @@ fn rsa_encrypt_key(
     session_key: &[u8; 32],
     public_key: &PublicKey,
 ) -> Result<Vec<u8>, AsymmetricError> {
-    use rand_core::OsRng;
+    use rand_core06::OsRng;
     use rsa::pkcs8::DecodePublicKey;
     use rsa::{Oaep, RsaPublicKey};
 

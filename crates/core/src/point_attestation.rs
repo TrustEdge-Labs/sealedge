@@ -19,7 +19,9 @@
 
 use std::path::Path;
 
-use rand_core::{OsRng, RngCore};
+use rand_core::Rng;
+
+use crate::crypto::os_rng;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -156,7 +158,7 @@ impl PointAttestation {
             .unwrap_or_default();
 
         let mut nonce_bytes = [0u8; NONCE_BYTES];
-        OsRng.fill_bytes(&mut nonce_bytes);
+        os_rng().fill_bytes(&mut nonce_bytes);
         let nonce = hex::encode(nonce_bytes);
 
         let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);

@@ -1034,7 +1034,7 @@ mod http_tests {
         // A manifest with no "signature" field at all triggers an Err return
         // from verify_signature (not just a passed=false result), which causes
         // the handler to return HTTP 400 with the generic error message.
-        let signing_key = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+        let signing_key = ed25519_dalek::SigningKey::generate(&mut sealedge_core::os_rng());
         let verifying_key = signing_key.verifying_key();
 
         let manifest_no_sig = serde_json::json!({

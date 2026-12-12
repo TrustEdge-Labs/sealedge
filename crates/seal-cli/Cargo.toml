@@ -31,6 +31,8 @@ clap = { workspace = true, features = ["derive"] }
 ed25519-dalek = { workspace = true }
 p256 = { workspace = true }
 rand_core = { workspace = true }
+# Legacy rand_core 0.6 OS RNG for p256 0.13 SigningKey::random in tests.
+rand_core06 = { workspace = true }
 rpassword = "7"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

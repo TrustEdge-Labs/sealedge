@@ -10,7 +10,9 @@
 
 use anyhow::{anyhow, Context, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rand_core::{OsRng, RngCore};
+use rand_core::Rng;
+
+use crate::crypto::os_rng;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -44,7 +46,7 @@ pub struct ClientCertificate {
 impl ClientCertificate {
     /// Generate a new client certificate with identity
     pub fn generate(identity: &str) -> Result<Self> {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
         let public_key = signing_key.verifying_key().to_bytes();
 
         Ok(Self {
@@ -407,7 +409,7 @@ pub struct SessionManager {
 impl SessionManager {
     /// Create a new session manager with server identity
     pub fn new(server_identity: String) -> Result<Self> {
-        let server_signing_key = SigningKey::generate(&mut OsRng);
+        let server_signing_key = SigningKey::generate(&mut os_rng());
         let server_certificate = ServerCertificate::new_self_signed(
             server_identity,
             &server_signing_key,
@@ -441,7 +443,7 @@ impl SessionManager {
     /// Create a new authentication challenge
     pub fn create_challenge(&self) -> Result<AuthChallenge> {
         let mut challenge = [0u8; CHALLENGE_SIZE];
-        OsRng.fill_bytes(&mut challenge);
+        os_rng().fill_bytes(&mut challenge);
 
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
 
@@ -498,7 +500,7 @@ impl SessionManager {
 
         // Generate session ID
         let mut session_id = [0u8; SESSION_ID_SIZE];
-        OsRng.fill_bytes(&mut session_id);
+        os_rng().fill_bytes(&mut session_id);
 
         // Create session info
         let expires_at = now + SESSION_TIMEOUT.as_secs();

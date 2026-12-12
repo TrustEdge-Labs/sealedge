@@ -31,17 +31,17 @@
 //! ```rust
 //! use sealedge_core::{OwnershipReceipt, create_receipt, assign_receipt};
 //! use ed25519_dalek::SigningKey;
-//! use rand_core::OsRng;
+//! use sealedge_core::os_rng;
 //!
 //! // Create signing keys for Alice and Bob
-//! let alice_key = SigningKey::generate(&mut OsRng);
-//! let bob_key = SigningKey::generate(&mut OsRng);
+//! let alice_key = SigningKey::generate(&mut os_rng());
+//! let bob_key = SigningKey::generate(&mut os_rng());
 //!
 //! // Alice creates an original receipt for 1000 units
 //! let receipt_envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, Some("Payment for services".to_string()))?;
 //!
 //! // Bob can now assign the receipt to Charlie
-//! let charlie_key = SigningKey::generate(&mut OsRng);
+//! let charlie_key = SigningKey::generate(&mut os_rng());
 //! let assignment_envelope = assign_receipt(&receipt_envelope, &bob_key, &charlie_key.verifying_key(), Some("Transfer to Charlie".to_string()))?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -473,13 +473,13 @@ pub fn verify_receipt_chain_with_keys(envelopes: &[Envelope], keys: &[&SigningKe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::os_rng;
     use ed25519_dalek::SigningKey;
-    use rand_core::OsRng;
 
     #[test]
     fn test_receipt_creation() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
 
         let receipt = OwnershipReceipt::new_origin(
             &alice_key,
@@ -497,8 +497,8 @@ mod tests {
 
     #[test]
     fn test_create_receipt_envelope() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
 
         let envelope = create_receipt(
             &alice_key,
@@ -518,9 +518,9 @@ mod tests {
 
     #[test]
     fn test_assign_receipt() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
 
         // Alice creates original receipt for Bob
         let original_envelope = create_receipt(
@@ -553,10 +553,10 @@ mod tests {
 
     #[test]
     fn test_invalid_assignment() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
-        let dave_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
+        let dave_key = SigningKey::generate(&mut os_rng());
 
         // Alice creates original receipt for Bob
         let original_envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
@@ -579,9 +579,9 @@ mod tests {
 
     #[test]
     fn test_receipt_chain_verification() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
 
         // Create a chain: Alice -> Bob -> Charlie
         let envelope1 = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
@@ -599,9 +599,9 @@ mod tests {
 
     #[test]
     fn test_verify_receipt_chain_with_keys_valid() {
-        let alice = SigningKey::generate(&mut OsRng);
-        let bob = SigningKey::generate(&mut OsRng);
-        let charlie = SigningKey::generate(&mut OsRng);
+        let alice = SigningKey::generate(&mut os_rng());
+        let bob = SigningKey::generate(&mut os_rng());
+        let charlie = SigningKey::generate(&mut os_rng());
 
         // Alice -> Bob (origin) -> Charlie (assignment).
         let e1 = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
@@ -617,9 +617,9 @@ mod tests {
         // The hash link must bind the exact predecessor envelope. Splice an
         // assignment whose prev_envelope_hash points at envelope A onto a different
         // origin B; the hash link must not match.
-        let alice = SigningKey::generate(&mut OsRng);
-        let bob = SigningKey::generate(&mut OsRng);
-        let charlie = SigningKey::generate(&mut OsRng);
+        let alice = SigningKey::generate(&mut os_rng());
+        let bob = SigningKey::generate(&mut os_rng());
+        let charlie = SigningKey::generate(&mut os_rng());
 
         let origin_a = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
         let origin_b = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
@@ -640,10 +640,10 @@ mod tests {
 
     #[test]
     fn test_verify_receipt_chain_with_keys_rejects_non_origin_start() {
-        let alice = SigningKey::generate(&mut OsRng);
-        let bob = SigningKey::generate(&mut OsRng);
-        let charlie = SigningKey::generate(&mut OsRng);
-        let dave = SigningKey::generate(&mut OsRng);
+        let alice = SigningKey::generate(&mut os_rng());
+        let bob = SigningKey::generate(&mut os_rng());
+        let charlie = SigningKey::generate(&mut os_rng());
+        let dave = SigningKey::generate(&mut os_rng());
 
         let e1 = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
         let e2 = assign_receipt(&e1, &bob, &charlie.verifying_key(), None).unwrap();
@@ -658,9 +658,9 @@ mod tests {
 
     #[test]
     fn test_verify_receipt_chain_with_keys_rejects_length_mismatch() {
-        let alice = SigningKey::generate(&mut OsRng);
-        let bob = SigningKey::generate(&mut OsRng);
-        let charlie = SigningKey::generate(&mut OsRng);
+        let alice = SigningKey::generate(&mut os_rng());
+        let bob = SigningKey::generate(&mut os_rng());
+        let charlie = SigningKey::generate(&mut os_rng());
         let e1 = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
         let e2 = assign_receipt(&e1, &bob, &charlie.verifying_key(), None).unwrap();
 
@@ -680,9 +680,9 @@ mod tests {
         // correct beneficiary (charlie), correct hash link back to e1 — so ONLY the
         // amount is wrong. This is the invariant assign_receipt can never violate on
         // its own, so it needs a hand-built envelope to reach.
-        let alice = SigningKey::generate(&mut OsRng);
-        let bob = SigningKey::generate(&mut OsRng);
-        let charlie = SigningKey::generate(&mut OsRng);
+        let alice = SigningKey::generate(&mut os_rng());
+        let bob = SigningKey::generate(&mut os_rng());
+        let charlie = SigningKey::generate(&mut os_rng());
 
         let e1 = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
         let inflated = OwnershipReceipt::new_assignment(
@@ -712,10 +712,10 @@ mod tests {
         // party-authenticity check stands between the attacker and a rewritten
         // recipient. Seal a legitimate assignment to charlie, then rewrite the
         // envelope's unauthenticated beneficiary field to the attacker.
-        let alice = SigningKey::generate(&mut OsRng);
-        let bob = SigningKey::generate(&mut OsRng);
-        let charlie = SigningKey::generate(&mut OsRng);
-        let attacker = SigningKey::generate(&mut OsRng);
+        let alice = SigningKey::generate(&mut os_rng());
+        let bob = SigningKey::generate(&mut os_rng());
+        let charlie = SigningKey::generate(&mut os_rng());
+        let attacker = SigningKey::generate(&mut os_rng());
 
         let e1 = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
         let mut e2 = assign_receipt(&e1, &bob, &charlie.verifying_key(), None).unwrap();
@@ -743,8 +743,8 @@ mod tests {
 
     #[test]
     fn test_receipt_validation() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
 
         // Valid receipt
         let valid_receipt =
@@ -768,8 +768,8 @@ mod tests {
 
     #[test]
     fn test_envelope_unseal_integration() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
 
         // Create a receipt envelope
         let envelope = create_receipt(
@@ -802,9 +802,9 @@ mod tests {
 
     #[test]
     fn test_complete_receipt_chain_with_decryption() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
 
         // Step 1: Alice creates original receipt for Bob (1000 units)
         let envelope1 = create_receipt(
@@ -849,8 +849,8 @@ mod tests {
 
     #[test]
     fn test_envelope_tampering_detection() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
 
         let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
             .expect("Failed to create receipt");
@@ -883,9 +883,9 @@ mod tests {
 
     #[test]
     fn test_wrong_key_unseal_fails() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
 
         // Alice creates envelope for Bob
         let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
@@ -904,11 +904,11 @@ mod tests {
     #[test]
     fn test_comprehensive_multi_party_chain() {
         // Test a complex chain: Alice -> Bob -> Charlie -> Dave -> Eve
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
-        let dave_key = SigningKey::generate(&mut OsRng);
-        let eve_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
+        let dave_key = SigningKey::generate(&mut os_rng());
+        let eve_key = SigningKey::generate(&mut os_rng());
 
         let original_amount = 50000u64;
 
@@ -1009,9 +1009,9 @@ mod tests {
     #[test]
     fn test_large_amount_precision() {
         // Test with maximum u64 value to ensure no overflow issues
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
 
         let max_amount = u64::MAX;
 
@@ -1059,10 +1059,10 @@ mod tests {
     #[test]
     fn test_concurrent_assignments_fail() {
         // Test that the same receipt cannot be assigned twice
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
-        let dave_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
+        let dave_key = SigningKey::generate(&mut os_rng());
 
         // Alice creates receipt for Bob
         let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
@@ -1105,8 +1105,8 @@ mod tests {
 
     #[test]
     fn test_envelope_metadata_integrity() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
 
         let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
             .expect("Failed to create receipt");
@@ -1137,8 +1137,8 @@ mod tests {
 
     #[test]
     fn test_zero_amount_validation() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
 
         // Attempt to create receipt with zero amount should fail
         let result = create_receipt(&alice_key, &bob_key.verifying_key(), 0, None);
@@ -1156,9 +1156,9 @@ mod tests {
 
     #[test]
     fn test_description_handling() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
 
         let long_description = "A".repeat(1000); // Very long description
 
@@ -1203,10 +1203,10 @@ mod tests {
     #[test]
     fn test_cryptographic_key_isolation() {
         // Ensure that keys are properly isolated and cannot be used interchangeably
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
-        let eve_key = SigningKey::generate(&mut OsRng); // Potential attacker
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
+        let eve_key = SigningKey::generate(&mut os_rng()); // Potential attacker
 
         // Alice creates receipt for Bob
         let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
@@ -1254,9 +1254,9 @@ mod tests {
 
     #[test]
     fn test_signature_forgery_resistance() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let attacker_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let attacker_key = SigningKey::generate(&mut os_rng());
 
         // Create legitimate envelope
         let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
@@ -1298,9 +1298,9 @@ mod tests {
 
     #[test]
     fn test_replay_attack_resistance() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
 
         // Create original receipt
         let envelope1 = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
@@ -1347,9 +1347,9 @@ mod tests {
 
     #[test]
     fn test_amount_tampering_resistance() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
 
         let original_amount = 1000u64;
 
@@ -1431,10 +1431,10 @@ mod tests {
 
     #[test]
     fn test_chain_integrity_validation() {
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
-        let charlie_key = SigningKey::generate(&mut OsRng);
-        let dave_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
+        let charlie_key = SigningKey::generate(&mut os_rng());
+        let dave_key = SigningKey::generate(&mut os_rng());
 
         // Create legitimate chain
         let envelope1 = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
@@ -1485,8 +1485,8 @@ mod tests {
     #[test]
     fn test_key_derivation_determinism() {
         // Test that the same keys always produce the same encryption/decryption
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
 
         let _test_data = b"Test data for determinism check";
 
@@ -1549,8 +1549,8 @@ mod tests {
     #[test]
     fn test_envelope_size_and_performance() {
         // Test with various payload sizes to ensure consistent behavior
-        let alice_key = SigningKey::generate(&mut OsRng);
-        let bob_key = SigningKey::generate(&mut OsRng);
+        let alice_key = SigningKey::generate(&mut os_rng());
+        let bob_key = SigningKey::generate(&mut os_rng());
 
         let test_amounts = vec![1, 100, 10000, 1000000, u64::MAX];
 

@@ -552,13 +552,13 @@ struct ChunkManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::os_rng;
     use ed25519_dalek::SigningKey;
-    use rand_core::OsRng;
 
     #[test]
     fn test_envelope_creation() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary_key = SigningKey::generate(&mut os_rng());
 
         let payload = b"Hello, secure world!";
 
@@ -577,9 +577,9 @@ mod tests {
         // but it IS part of hash() — so rewriting it changes the envelope hash. This is
         // what the keyed receipt verifier's prev_envelope_hash link relies on to catch a
         // grafted/rewritten predecessor.
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary = SigningKey::generate(&mut OsRng);
-        let attacker = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary = SigningKey::generate(&mut os_rng());
+        let attacker = SigningKey::generate(&mut os_rng());
 
         let envelope =
             Envelope::seal(b"payload", &signing_key, &beneficiary.verifying_key()).expect("seal");
@@ -599,8 +599,8 @@ mod tests {
         // A deserialized envelope carrying an unknown version (e.g. a future v3, or
         // a hand-crafted JSON blob) must fail closed: neither verify() nor unseal()
         // may process it under v2 assumptions.
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary = SigningKey::generate(&mut os_rng());
 
         let envelope =
             Envelope::seal(b"payload", &signing_key, &beneficiary.verifying_key()).expect("seal");
@@ -625,8 +625,8 @@ mod tests {
 
     #[test]
     fn test_envelope_verification() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary_key = SigningKey::generate(&mut os_rng());
 
         let payload = b"Test data for verification";
 
@@ -648,8 +648,8 @@ mod tests {
 
     #[test]
     fn test_large_payload_chunking() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary_key = SigningKey::generate(&mut os_rng());
 
         // Create a payload larger than default chunk size
         let large_payload = vec![0u8; DEFAULT_CHUNK_SIZE * 3 + 1000];
@@ -668,8 +668,8 @@ mod tests {
 
     #[test]
     fn test_envelope_seal_unseal_roundtrip() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary_key = SigningKey::generate(&mut os_rng());
 
         let original_payload = b"This is a test payload for seal/unseal roundtrip testing";
 
@@ -695,8 +695,8 @@ mod tests {
 
     #[test]
     fn test_envelope_large_payload_roundtrip() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary_key = SigningKey::generate(&mut os_rng());
 
         // Create a large payload with pattern for verification
         let mut large_payload = Vec::new();
@@ -727,9 +727,9 @@ mod tests {
 
     #[test]
     fn test_envelope_wrong_key_fails() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary_key = SigningKey::generate(&mut OsRng);
-        let wrong_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary_key = SigningKey::generate(&mut os_rng());
+        let wrong_key = SigningKey::generate(&mut os_rng());
 
         let payload = b"Secret message";
 
@@ -748,15 +748,15 @@ mod tests {
 
     #[test]
     fn test_third_party_cannot_derive_key() {
-        let sender = SigningKey::generate(&mut OsRng);
-        let recipient = SigningKey::generate(&mut OsRng);
+        let sender = SigningKey::generate(&mut os_rng());
+        let recipient = SigningKey::generate(&mut os_rng());
         let payload = b"confidential data";
 
         let envelope =
             Envelope::seal(payload, &sender, &recipient.verifying_key()).expect("Failed to seal");
 
         // A third party who knows both public keys cannot unseal
-        let attacker = SigningKey::generate(&mut OsRng);
+        let attacker = SigningKey::generate(&mut os_rng());
         assert!(
             envelope.unseal(&attacker).is_err(),
             "Third party should not be able to decrypt"
@@ -771,8 +771,8 @@ mod tests {
 
     #[test]
     fn test_envelope_hash_consistency() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary_key = SigningKey::generate(&mut os_rng());
 
         let payload = b"Test payload for hash consistency";
 
@@ -793,8 +793,8 @@ mod tests {
 
     #[test]
     fn test_v2_multi_chunk_roundtrip() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary_key = SigningKey::generate(&mut os_rng());
 
         // Payload larger than DEFAULT_CHUNK_SIZE to produce 4 chunks
         let payload: Vec<u8> = (0..(DEFAULT_CHUNK_SIZE * 3 + 500))
@@ -829,8 +829,8 @@ mod tests {
 
     #[test]
     fn test_v2_single_chunk_roundtrip() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary_key = SigningKey::generate(&mut os_rng());
 
         // Small payload that fits in a single chunk
         let payload = b"single chunk v2 test payload";
@@ -851,8 +851,8 @@ mod tests {
 
     #[test]
     fn test_v2_envelope_version_field() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary_key = SigningKey::generate(&mut os_rng());
 
         let payload = b"version field serialization test";
 
@@ -881,8 +881,8 @@ mod tests {
 
     #[test]
     fn test_v2_deterministic_nonces_are_unique() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let beneficiary_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let beneficiary_key = SigningKey::generate(&mut os_rng());
 
         // At least 3 chunks
         let payload: Vec<u8> = (0..(DEFAULT_CHUNK_SIZE * 3 + 100))

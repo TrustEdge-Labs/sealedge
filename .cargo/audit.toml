@@ -75,13 +75,12 @@ ignore = [
     #     releases against the 0.14 generation.
     "RUSTSEC-2026-0387",
 
-    # RUSTSEC-2026-0620: curve25519-dalek 4.1.3 — scalar multiplication
-    # arithmetic bug in the AVX-512 backend (wrong results on affected CPUs).
-    # Severity: High for correctness of Ed25519 verify on AVX-512 hardware.
-    # Status: TRACKED — fix requires curve25519-dalek 5.x, which needs
-    # ed25519-dalek 3.x (the core signing stack). Planned as its own migration
-    # batch; this is the highest-priority of the tracked items.
-    "RUSTSEC-2026-0620",
+    # RUSTSEC-2026-0620 (curve25519-dalek 4.1.3 AVX-512 scalar-mult bug):
+    # CLEARED 2026-12 — the ed25519-dalek 3 / x25519-dalek 3 / hpke 0.15
+    # migration removed curve25519-dalek 4.x from the lockfile entirely
+    # (now 5.1.0). Entry kept here as historical record only; the ID no
+    # longer matches anything in Cargo.lock.
+    # "RUSTSEC-2026-0620",
 
     # RUSTSEC-2026-0459: libsqlite3-sys 0.30.1 — bundled C SQLite CVE.
     # Severity: Low HERE. Build-time-only: pulled by sqlx-macros-core (proc
