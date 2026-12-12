@@ -63,16 +63,17 @@ ignore = [
     # ── 2026-12 audit sweep: upstream-blocked or migration-tracked ──
 
     # RUSTSEC-2026-0387: crypto-bigint — timing variability in operations
-    # intended to be constant-time.
-    # Severity: Medium. TWO instances in the graph:
-    #   - 0.5.5 via OUR direct p256 0.13 (ecdh paths in software_hsm/yubikey/
-    #     asymmetric). Status: TRACKED — fix is the RustCrypto 0.14 generation
-    #     (p256 0.14 / ecdsa 0.17 / elliptic-curve 0.14); planned as its own
-    #     migration batch with full test suite + review.
-    #   - 0.4.9 via yubikey 0.7's internal p256 0.11. Status: UPSTREAM-BLOCKED —
-    #     the yubikey crate pins the old RustCrypto generation; nothing we can
-    #     bump without dropping hardware-key support. Revisit when yubikey
-    #     releases against the 0.14 generation.
+    # intended to be constant-time. Severity: Medium.
+    # ONE remaining instance in the graph:
+    #   - 0.4.9 via yubikey 0.7's internal p256 0.11 chain (rfc6979 ->
+    #     elliptic-curve 0.12). Status: UPSTREAM-BLOCKED — the yubikey crate
+    #     pins the old RustCrypto generation; nothing we can bump without
+    #     dropping hardware-key support. Revisit when yubikey releases against
+    #     the 0.14 generation.
+    #   - OUR direct 0.5.5 instance was CLEARED 2026-12 by the RustCrypto 0.14
+    #     migration (p256 0.14 / ecdsa 0.17 / elliptic-curve 0.14 / rsa 0.10 /
+    #     aead 0.6 / aes-gcm 0.11 / chacha20poly1305 0.11 / sha2 0.11) — our
+    #     crypto-bigint is now 0.7.12 (>= 0.7.6 patched).
     "RUSTSEC-2026-0387",
 
     # RUSTSEC-2026-0620 (curve25519-dalek 4.1.3 AVX-512 scalar-mult bug):

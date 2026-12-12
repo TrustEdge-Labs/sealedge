@@ -1050,11 +1050,9 @@ fn handle_wrap(args: WrapCmd) -> Result<()> {
     // Chunk AAD binds ciphertext to the full signing identity (M1).
     let chunk_aad = chunk_aad_v2(&signing_public_key, &args.profile, &started_at);
 
-    // Borrow the CEK once as an AEAD key. `from_slice` is a reference into the
-    // ContentKey (zeroized on drop) — not a separate owned/non-zeroizing copy.
-    let chunk_key = cek
-        .as_ref()
-        .map(|c| chacha20poly1305::Key::from_slice(c.as_bytes()));
+    // Borrow the CEK once as an AEAD key (From<&[u8; 32]> is a repr(transparent)
+    // cast, not a copy): the zeroize-on-drop ContentKey stays the only owner.
+    let chunk_key: Option<&chacha20poly1305::Key> = cek.as_ref().map(|c| c.as_bytes().into());
 
     // Stream the input one chunk_size buffer at a time: read → encrypt → write →
     // segment. Peak RAM is one chunk (+ its ciphertext), independent of payload
@@ -1789,7 +1787,7 @@ fn handle_unwrap(args: UnwrapCmd) -> Result<()> {
                     .try_into()
                     .with_context(|| format!("Chunk {index:05}: malformed 24-byte nonce prefix"))?;
                 let ciphertext = &stored[24..];
-                let key = chacha20poly1305::Key::from_slice(cek.as_bytes());
+                let key: &chacha20poly1305::Key = cek.as_bytes().into();
                 let plaintext =
                     decrypt_segment(key, &nonce, ciphertext, chunk_aad).map_err(|e| {
                         CliExitError {

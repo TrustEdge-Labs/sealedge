@@ -47,7 +47,7 @@ async-trait = { workspace = true }
 base64 = "0.22"
 bincode = { workspace = true }
 blake3 = { workspace = true }
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 x25519-dalek = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
@@ -58,11 +58,11 @@ hex = { workspace = true }
 hkdf = { workspace = true }
 # HPKE (RFC 9180) for per-archive CEK wrapping (C4). 0.15 tracks the dalek-3
 # crypto generation (x25519-dalek 3, curve25519-dalek 5, rand_core 0.10) —
-# the generation that clears RUSTSEC-2026-0620. `chacha` is the production
+# the generation that cleared RUSTSEC-2026-0620. `chacha` is the production
 # CEK-wrap AEAD; `aes` is only exercised by the RFC 9180 KAT test (AesGcm128).
-# The workspace's own RustCrypto AEAD generation (aead 0.5, aes-gcm 0.10,
-# chacha20poly1305 0.10, sha2 0.10) stays on the old line for now and unifies
-# in the separate RustCrypto-0.14 migration batch.
+# The workspace's own RustCrypto AEAD generation (aead 0.6, aes-gcm 0.11,
+# chacha20poly1305 0.11, sha2 0.11, p256 0.14, rsa 0.10) is the same line as
+# hpke 0.15's internals — one generation, no duplicates.
 hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "chacha", "aes"] }
 # rand_core-0.10-compatible ChaCha CSPRNG for deterministic seed/test mode HPKE
 # (M2). Matches hpke 0.15's rand_core generation.
@@ -79,9 +79,6 @@ pbkdf2 = { workspace = true }
 yubikey = { version = "0.7", optional = true }
 rand = { workspace = true }
 rand_core = { workspace = true }
-# Legacy rand_core 0.6 OS RNG for p256 0.13 / rsa 0.9 key generation (their
-# RNG traits are the 0.6 generation until the RustCrypto-0.14 migration).
-rand_core06 = { workspace = true }
 rsa = { workspace = true }
 serde = { workspace = true }
 serde_bytes = { workspace = true }
@@ -94,9 +91,9 @@ sealedge-types = { workspace = true }
 # LengthDelimitedCodec sink (tokio-util 0.7.20 made a bare conversion ambiguous).
 bytes = "1"
 # HMAC-SHA256 for the chronicle-state integrity MAC (M4). Same RustCrypto
-# generation as sha2; already in the lockfile transitively.
-hmac = "0.12"
-sha2 = "0.10"
+# generation as sha2 0.11.
+hmac = "0.13"
+sha2 = "0.11"
 tokio = { version = "1.0", features = ["io-util", "net", "fs", "sync", "time", "rt-multi-thread", "macros", "signal"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 futures-util = { version = "0.3", features = ["sink"] }

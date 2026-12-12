@@ -26,7 +26,7 @@
 //! `crate::crypto::derive_chunk_key` is no longer on the content-encryption path.
 
 use aead::{Aead as _, KeyInit as _};
-use aes_gcm::{Aes256Gcm, Nonce as AesGcmNonce};
+use aes_gcm::{aead::Nonce as AesGcmNonce, Aes256Gcm};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use hpke::{
     aead::ChaCha20Poly1305, kdf::HkdfSha256, kem::X25519HkdfSha256, Deserializable,
@@ -87,7 +87,7 @@ pub fn seal_secret(secret: &[u8], passphrase: &str) -> Result<Vec<u8>, CryptoErr
     derived_key.zeroize();
 
     let ciphertext = cipher
-        .encrypt(AesGcmNonce::from_slice(&nonce_bytes), secret)
+        .encrypt(&AesGcmNonce::<Aes256Gcm>::from(nonce_bytes), secret)
         .map_err(|e| CryptoError::EncryptionFailed(format!("AES-GCM encrypt: {e}")))?;
 
     let metadata = serde_json::json!({
@@ -176,11 +176,13 @@ pub fn open_secret(data: &[u8], passphrase: &str) -> Result<Zeroizing<Vec<u8>>, 
         .map_err(|e| CryptoError::EncryptionFailed(format!("AES key init: {e}")))?;
     derived_key.zeroize();
 
-    let plaintext = cipher
-        .decrypt(AesGcmNonce::from_slice(&nonce_bytes), ciphertext)
-        .map_err(|_| {
-            CryptoError::DecryptionFailed("Wrong passphrase or corrupted sealed secret".into())
-        })?;
+    let nonce_bytes: [u8; 12] = nonce_bytes
+        .try_into()
+        .map_err(|_| CryptoError::InvalidKeyFormat("Nonce must be 12 bytes".into()))?;
+    let nonce = AesGcmNonce::<Aes256Gcm>::from(nonce_bytes);
+    let plaintext = cipher.decrypt(&nonce, ciphertext).map_err(|_| {
+        CryptoError::DecryptionFailed("Wrong passphrase or corrupted sealed secret".into())
+    })?;
     Ok(Zeroizing::new(plaintext))
 }
 
@@ -529,7 +531,10 @@ impl DeviceBundle {
         // Zeroizing<String>: wiped on drop at the end of this function.
         let plaintext = self.to_plaintext();
         let ciphertext = cipher
-            .encrypt(AesGcmNonce::from_slice(&nonce_bytes), plaintext.as_bytes())
+            .encrypt(
+                &AesGcmNonce::<Aes256Gcm>::from(nonce_bytes),
+                plaintext.as_bytes(),
+            )
             .map_err(|e| CryptoError::EncryptionFailed(format!("AES-GCM encrypt: {e}")))?;
 
         let metadata = serde_json::json!({
@@ -609,13 +614,13 @@ impl DeviceBundle {
 
         // Zeroizing<Vec<u8>>: the decrypted secret JSON is wiped on drop. Validate
         // UTF-8 by borrow so no separate owned String copy of the secrets is made.
-        let plaintext = Zeroizing::new(
-            cipher
-                .decrypt(AesGcmNonce::from_slice(&nonce_bytes), ciphertext)
-                .map_err(|_| {
-                    CryptoError::DecryptionFailed("Wrong passphrase or corrupted bundle".into())
-                })?,
-        );
+        let nonce_bytes: [u8; 12] = nonce_bytes
+            .try_into()
+            .map_err(|_| CryptoError::InvalidKeyFormat("Nonce must be 12 bytes".into()))?;
+        let nonce = AesGcmNonce::<Aes256Gcm>::from(nonce_bytes);
+        let plaintext = Zeroizing::new(cipher.decrypt(&nonce, ciphertext).map_err(|_| {
+            CryptoError::DecryptionFailed("Wrong passphrase or corrupted bundle".into())
+        })?);
         let plaintext_str = std::str::from_utf8(&plaintext)
             .map_err(|_| CryptoError::DecryptionFailed("Bundle plaintext not UTF-8".into()))?;
         Self::from_plaintext(plaintext_str)

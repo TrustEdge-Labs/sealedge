@@ -27,7 +27,8 @@ use crate::backends::universal::{
 };
 use crate::error::BackendError;
 use crate::secret::Secret;
-use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
+use aead::Nonce;
+use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
 use anyhow::{Context, Result};
 use ed25519_dalek::{Signature as Ed25519Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use p256::{
@@ -35,7 +36,10 @@ use p256::{
         signature::Signer as P256SignerTrait, signature::Verifier as P256VerifierTrait,
         Signature as P256Signature, SigningKey as P256SigningKey, VerifyingKey as P256VerifyingKey,
     },
-    elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint},
+    elliptic_curve::{
+        sec1::{FromSec1Point, ToSec1Point},
+        Generate as _,
+    },
     PublicKey as P256PublicKey, SecretKey as P256SecretKey,
 };
 use pbkdf2::pbkdf2_hmac;
@@ -240,10 +244,10 @@ impl SoftwareHsmBackend {
 
         let mut nonce_bytes = [0u8; AES_NONCE_LEN];
         os_rng().fill_bytes(&mut nonce_bytes);
-        let nonce = Nonce::from_slice(&nonce_bytes);
+        let nonce = Nonce::<Aes256Gcm>::from(nonce_bytes);
 
         let ciphertext = cipher
-            .encrypt(nonce, key_bytes)
+            .encrypt(&nonce, key_bytes)
             .map_err(|e| anyhow::anyhow!("Failed to encrypt private key: {}", e))?;
 
         derived_key.zeroize();
@@ -288,9 +292,12 @@ impl SoftwareHsmBackend {
         let cipher = Aes256Gcm::new_from_slice(&derived_key)
             .map_err(|e| anyhow::anyhow!("Failed to create AES cipher: {}", e))?;
 
-        let nonce = Nonce::from_slice(nonce_bytes);
+        let nonce_bytes: [u8; AES_NONCE_LEN] = nonce_bytes
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("Stored nonce must be {} bytes", AES_NONCE_LEN))?;
+        let nonce = Nonce::<Aes256Gcm>::from(nonce_bytes);
 
-        let plaintext = cipher.decrypt(nonce, ciphertext).map_err(|e| {
+        let plaintext = cipher.decrypt(&nonce, ciphertext).map_err(|e| {
             anyhow::anyhow!("Failed to decrypt private key (wrong passphrase?): {}", e)
         })?;
 
@@ -329,7 +336,7 @@ impl SoftwareHsmBackend {
                     .context("Failed to write Ed25519 public key")?;
             }
             AsymmetricAlgorithm::EcdsaP256 => {
-                let secret_key = P256SecretKey::random(&mut rand_core06::OsRng);
+                let secret_key = P256SecretKey::generate_from_rng(&mut crate::crypto::os_rng());
                 let public_key = secret_key.public_key();
 
                 // Store private key encrypted with passphrase
@@ -337,11 +344,8 @@ impl SoftwareHsmBackend {
                     .context("Failed to write P256 private key")?;
 
                 // Store public key as plaintext bytes (uncompressed format)
-                fs::write(
-                    &public_key_path,
-                    public_key.to_encoded_point(false).as_bytes(),
-                )
-                .context("Failed to write P256 public key")?;
+                fs::write(&public_key_path, public_key.to_sec1_point(false).as_bytes())
+                    .context("Failed to write P256 public key")?;
             }
             _ => {
                 return Err(anyhow::anyhow!(
@@ -484,9 +488,9 @@ impl SoftwareHsmBackend {
             }
             (AsymmetricAlgorithm::EcdsaP256, SignatureAlgorithm::EcdsaP256) => {
                 let public_key_bytes = self.load_public_key(key_id)?;
-                let encoded_point = p256::EncodedPoint::from_bytes(&public_key_bytes)
+                let encoded_point = p256::Sec1Point::from_bytes(&public_key_bytes)
                     .map_err(|e| anyhow::anyhow!("Invalid P256 public key encoding: {}", e))?;
-                let public_key = P256PublicKey::from_encoded_point(&encoded_point);
+                let public_key = P256PublicKey::from_sec1_point(&encoded_point);
                 if public_key.is_none().into() {
                     return Err(anyhow::anyhow!("Invalid P256 public key"));
                 }

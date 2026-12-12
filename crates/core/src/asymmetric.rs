@@ -175,12 +175,10 @@ impl KeyPair {
 
     /// Generate an ECDSA P-256 key pair
     fn generate_ecdsa_p256() -> Result<Self> {
-        use p256::elliptic_curve::sec1::ToEncodedPoint;
+        use p256::elliptic_curve::{sec1::ToSec1Point, Generate as _};
         use p256::SecretKey;
-        // p256 0.13's RNG traits are the rand_core-0.6 generation.
-        use rand_core06::OsRng;
 
-        let secret_key = SecretKey::random(&mut OsRng);
+        let secret_key = SecretKey::generate_from_rng(&mut crate::crypto::os_rng());
         let public_key = secret_key.public_key();
 
         let private = PrivateKey::new(
@@ -190,7 +188,7 @@ impl KeyPair {
 
         let public = PublicKey::new(
             AsymmetricAlgorithm::EcdsaP256,
-            public_key.to_encoded_point(false).as_bytes().to_vec(),
+            public_key.to_sec1_point(false).as_bytes().to_vec(),
         );
 
         Ok(Self::new(public, private))
@@ -198,13 +196,11 @@ impl KeyPair {
 
     /// Generate an RSA key pair
     fn generate_rsa(bits: usize) -> Result<Self> {
-        // rsa 0.9's RNG traits are the rand_core-0.6 generation.
-        use rand_core06::OsRng;
         use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
-        use rsa::{RsaPrivateKey, RsaPublicKey};
+        use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 
-        let private_key =
-            RsaPrivateKey::new(&mut OsRng, bits).context("Failed to generate RSA private key")?;
+        let private_key = RsaPrivateKey::new(&mut crate::crypto::os_rng(), bits)
+            .context("Failed to generate RSA private key")?;
         let public_key = RsaPublicKey::from(&private_key);
 
         let algorithm = match bits {
@@ -245,7 +241,7 @@ pub fn key_exchange(
 
 /// Perform ECDH with P-256 keys
 fn ecdh_p256(private_key: &PrivateKey, public_key: &PublicKey) -> Result<Vec<u8>, AsymmetricError> {
-    use p256::elliptic_curve::sec1::FromEncodedPoint;
+    use p256::elliptic_curve::sec1::FromSec1Point;
     use p256::{ecdh::diffie_hellman, PublicKey as P256PublicKey, SecretKey};
 
     // Parse private key
@@ -253,10 +249,10 @@ fn ecdh_p256(private_key: &PrivateKey, public_key: &PublicKey) -> Result<Vec<u8>
         .map_err(|e| AsymmetricError::InvalidKeyFormat(format!("Invalid private key: {}", e)))?;
 
     // Parse public key
-    let point = p256::EncodedPoint::from_bytes(&public_key.key_bytes)
+    let point = p256::Sec1Point::from_bytes(&public_key.key_bytes)
         .map_err(|e| AsymmetricError::InvalidKeyFormat(format!("Invalid public key: {}", e)))?;
 
-    let peer_public = P256PublicKey::from_encoded_point(&point)
+    let peer_public = P256PublicKey::from_sec1_point(&point)
         .into_option()
         .ok_or_else(|| AsymmetricError::InvalidKeyFormat("Invalid public key point".to_string()))?;
 
@@ -302,15 +298,18 @@ fn rsa_encrypt_key(
     session_key: &[u8; 32],
     public_key: &PublicKey,
 ) -> Result<Vec<u8>, AsymmetricError> {
-    use rand_core06::OsRng;
     use rsa::pkcs8::DecodePublicKey;
-    use rsa::{Oaep, RsaPublicKey};
+    use rsa::{Oaep, PublicKey as RsaPublicKey};
 
     let rsa_public = RsaPublicKey::from_public_key_der(&public_key.key_bytes)
         .map_err(|e| AsymmetricError::InvalidKeyFormat(format!("Invalid RSA public key: {}", e)))?;
 
     let encrypted = rsa_public
-        .encrypt(&mut OsRng, Oaep::new::<sha2::Sha256>(), session_key)
+        .encrypt(
+            &mut crate::crypto::os_rng(),
+            Oaep::<sha2::Sha256>::new(),
+            session_key,
+        )
         .map_err(|e| AsymmetricError::KeyExchangeFailed(format!("RSA encryption failed: {}", e)))?;
 
     Ok(encrypted)
@@ -322,14 +321,14 @@ fn rsa_decrypt_key(
     private_key: &PrivateKey,
 ) -> Result<[u8; 32], AsymmetricError> {
     use rsa::pkcs8::DecodePrivateKey;
-    use rsa::{Oaep, RsaPrivateKey};
+    use rsa::{Oaep, PrivateKey as RsaPrivateKey};
 
     let rsa_private = RsaPrivateKey::from_pkcs8_der(&private_key.key_bytes).map_err(|e| {
         AsymmetricError::InvalidKeyFormat(format!("Invalid RSA private key: {}", e))
     })?;
 
     let decrypted = rsa_private
-        .decrypt(Oaep::new::<sha2::Sha256>(), encrypted_key)
+        .decrypt(Oaep::<sha2::Sha256>::new(), encrypted_key)
         .map_err(|e| AsymmetricError::KeyExchangeFailed(format!("RSA decryption failed: {}", e)))?;
 
     if decrypted.len() != 32 {

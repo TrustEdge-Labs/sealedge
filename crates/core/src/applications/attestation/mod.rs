@@ -127,7 +127,7 @@ pub fn create_signed_attestation(config: AttestationConfig) -> Result<Attestatio
         )
     })?;
 
-    let artifact_hash = format!("{:x}", Sha256::digest(&artifact_data));
+    let artifact_hash = hex::encode(Sha256::digest(&artifact_data));
 
     // Step 2: Get Git commit hash (use placeholder if not in git repo)
     let source_commit_hash = {
@@ -302,7 +302,7 @@ pub fn verify_attestation(config: VerificationConfig) -> Result<VerificationResu
     })?;
 
     use sha2::{Digest, Sha256};
-    let computed_hash = format!("{:x}", Sha256::digest(&artifact_data));
+    let computed_hash = hex::encode(Sha256::digest(&artifact_data));
 
     // Check if hashes match
     let is_valid = computed_hash == attestation.artifact_hash;
