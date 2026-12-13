@@ -275,7 +275,7 @@ an in-place edit; consumers must re-verify to obtain a fresh receipt.
 3. **seal-cli:** `keygen` (dual key + V2), `wrap --recipient` + sign-only mode, `unwrap --key` (recipient), seed-mode determinism (M2), legacy-reject + version dispatch (M3); acceptance tests + golden vectors. *This is where M2 and M3 are exercised end-to-end.*
 4. **platform + wasm:** version dispatch before signature (M3); parse `encryption` block into canonical bytes (verify unaffected); regenerate C1/C2 golden vectors; confirm no decryption capability added. **Deploy note:** upgrade platform verifiers to accept `0.2.0` *before* any client emits `0.2.0` (§10.1), else submissions fail with confusing signature errors.
 5. **cleanup (dedicated PR, M5):** delete `envelope.rs` and `hybrid.rs` from the public API (both have no consumer beyond the `lib.rs` re-export) once step 2 no longer needs them. Kept out of the format PRs to keep diffs reviewable.
-6. **docs:** update `format.md`, `threat-model.md`, `CLAUDE.md` examples; changelog.
+6. **docs:** update `format.md`, `threat-model.md`, `AGENTS.md` examples; changelog.
 
 Each PR keeps `./scripts/ci-check.sh` green (fmt, clippy `-D warnings`, workspace tests, WASM build).
 

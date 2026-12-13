@@ -903,8 +903,8 @@ mod tests {
 
     /// D-02 clean-break rejection: a buffer prefixed with the legacy TRUSTEDGE-KEY-V1
     /// magic bytes must be rejected by both is_encrypted_key_file() and the import
-    /// path. No silent legacy fall-through (per CONTEXT.md §Decisions D-02 and
-    /// Claude's Discretion: magic header detection function).
+    /// path. No silent legacy fall-through (per the D-02 clean-break decision:
+    /// magic header detection is deliberate).
     #[test]
     fn test_old_header_rejected_cleanly() {
         const OLD_KEY_HEADER: &[u8] = b"TRUSTEDGE-KEY-V1";

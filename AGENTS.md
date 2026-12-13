@@ -6,9 +6,10 @@ GitHub: https://github.com/TrustEdge-Labs/sealedge
 -->
 
 
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI coding agents working with code in this
+repository ([AGENTS.md convention](https://agents.md)).
 
 ## Build & Test Commands
 
@@ -355,8 +356,8 @@ RUST_LOG=debug cargo test failing_test -- --nocapture
 
 ## Skill routing
 
-When the user's request matches an available skill, ALWAYS invoke it using the Skill
-tool as your FIRST action. Do NOT answer directly, do NOT use other tools first.
+When the user's request matches an available skill in your harness, ALWAYS invoke it
+as your FIRST action. Do NOT answer directly, do NOT use other tools first.
 The skill has specialized workflows that produce better results than ad-hoc answers.
 
 Key routing rules:

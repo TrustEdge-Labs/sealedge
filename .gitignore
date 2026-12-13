@@ -49,6 +49,7 @@ demo-output/
 deploy/.env
 
 # Claude Code local worktrees (never commit — caused a git submodule error in CI)
+.claude/
 .claude/worktrees/
 
 # cam.video example artifacts (regenerated at runtime — never commit the demo key)

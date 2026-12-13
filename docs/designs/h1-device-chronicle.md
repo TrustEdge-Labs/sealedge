@@ -490,7 +490,7 @@ forward-compatible subset, so clients written against the MVP keep working.
   (`TEST_DATABASE_URL`, run with `--features "http,postgres,test-utils" --
   --include-ignored`); **CI does not build or run the `postgres` feature**, so
   these are exercised manually / in a DB-enabled environment.
-- **H1.5 — docs + threat model.** Add **T14** (§11), update CLAUDE.md,
+- **H1.5 — docs + threat model.** Add **T14** (§11), update AGENTS.md,
   format/protocol docs, **add exit `13` to `crates/seal-cli/README.md` (OQ6)**,
   CHANGELOG.
 - **Phase 2** (separate) — `key_epoch`, `seal rekey` + rotation record,

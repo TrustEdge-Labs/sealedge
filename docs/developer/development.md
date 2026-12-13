@@ -35,7 +35,7 @@ Development information, roadmap, and contribution guidelines for Sealedge.
 - Milestone-based development tracking
 - All repository issues are listed here (whether on project board or not)
 
-**Development History**: Sealedge has shipped through v3.0 with 70+ phases across 20 milestones (v1.0–v3.0). See [CLAUDE.md](../../CLAUDE.md) for current build and test commands.
+**Development History**: Sealedge has shipped through v3.0 with 70+ phases across 20 milestones (v1.0–v3.0). See [AGENTS.md](../../AGENTS.md) for current build and test commands.
 
 ### 🛠️ Project Management Tools
 
@@ -211,7 +211,7 @@ Sealedge has shipped through v2.4 with 53 phases of development across 14 milest
 
 **Completed milestones**: v1.0 (Consolidation), v1.1 (YubiKey Overhaul), v1.2 (Scope Reduction), v1.3 (Dependency Audit), v1.4 (Placeholder Elimination), v1.5 (Platform Consolidation), v1.6 (Final Consolidation), v1.7 (Security Hardening), v1.8 (KDF Fix), v2.0 (End-to-End Demo), v2.1 (Data Lifecycle), v2.2 (Security Remediation), v2.3 (Security Testing), v2.4 (Security Review Remediation).
 
-See [CLAUDE.md](../../CLAUDE.md) for current build and test commands. See [GitHub Issues](https://github.com/TrustEdge-Labs/sealedge/issues) for current priorities.
+See [AGENTS.md](../../AGENTS.md) for current build and test commands. See [GitHub Issues](https://github.com/TrustEdge-Labs/sealedge/issues) for current priorities.
 
 [↑ Back to top](#table-of-contents)
 

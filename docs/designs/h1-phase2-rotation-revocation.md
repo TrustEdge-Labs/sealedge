@@ -386,7 +386,7 @@ rotations without the platform; lineage is the platform-side mirror.)
     `min_epoch`. `#[ignore]` DB integration tests (convention) + CI-runnable
     `decide`-style unit tests for each pure enforcement decision (revoke
     monotonicity, superseded-ledger, revoked-witness gate, min_epoch).
-  - docs: T15, CHANGELOG, CLAUDE.md, seal-cli README (`rekey`), design status.
+  - docs: T15, CHANGELOG, AGENTS.md, seal-cli README (`rekey`), design status.
 
 Each sub-phase: `./scripts/ci-check.sh` green; postgres paths compile-checked
 locally with `--features postgres,http` (CI doesn't build postgres).
