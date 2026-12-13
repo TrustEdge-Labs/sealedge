@@ -95,6 +95,34 @@ All fields are bincode-encoded for compactness and speed.
 - The manifest's `seq` field must match the record's `seq` field.
 These invariants are strictly enforced during decryption and help prevent record tampering, replay, or mixing between streams. If any validation fails (e.g., signature, nonce prefix, nonce counter, manifest sequence, hash), the record is rejected and an error is reported.
 
+### 2.1.2. Receipts Envelope (v3)
+
+The receipts `Envelope` (JSON/bincode wire form, used by ownership receipts and
+assignments) is **version 3** as of v7.0. Fields: `version`, `hkdf_salt`,
+`chunks`, `verifying_key_bytes` (issuer Ed25519), `sender_ka_bytes` /
+`beneficiary_ka_bytes` (X25519 key-agreement keys), `beneficiary_id_bytes`
+(beneficiary Ed25519 identity), `metadata`, and `header_sig`.
+
+- **`header_sig`**: Ed25519 over `b"SEALEDGE_ENVELOPE_V3_HEADER\0"` followed by
+  a frozen 13-row little-endian preimage — version byte; verifying key; sender
+  KA; beneficiary id; beneficiary KA; HKDF salt; `created_at`/`payload_size`/
+  `chunk_count` (u64/u64/u32 LE); aead/sig/hash algorithm bytes; then exactly
+  `chunk_count` × 32 raw `blake3(SignedManifest.manifest)` bytes in ascending
+  sequence order (no length prefixes). The layout is pinned by a golden vector
+  (`envelope::tests::test_golden_header_preimage_and_sig`).
+- **Key separation**: the content key derives from native X25519 ECDH between the
+  issuer's and beneficiary's key-agreement keys (HKDF-SHA256, salt =
+  `hkdf_salt`, info = `SEALEDGE_ENVELOPE_V3`; 40-byte OKM = 32-byte AES-256-GCM
+  key + 8-byte nonce prefix). The Ed25519 signing key never provides
+  confidentiality. Per-chunk nonces: `nonce_prefix[0..8] || seq[1..4] (BE) ||
+  last_flag`.
+- **Legacy v2**: readable only via the explicit `AllowLegacyV2` policy token
+  (crate-private `verify`/`unseal` on the frozen `LegacyEnvelopeV2` reader; v2
+  derived its DH key from the beneficiary's Ed25519 key via scalar conversion,
+  HKDF info `SEALEDGE_ENVELOPE_V1`). Public verification and continuity screens
+  reject v2 outright. Version dispatch keys on the version byte (bincode) or
+  `version` field (JSON) — never try-both; unknown versions fail closed.
+
 ### 2.2. Manifest
 
 The manifest is a bincode-encoded struct, signed with Ed25519 using **domain separation**:
@@ -398,12 +426,13 @@ Sealedge provides deterministic test vectors to verify protocol compliance:
 - **32KB input data**: Deterministic pseudo-random bytes via LCG
 - **4KB chunks**: Standard chunking for realistic testing
 - **Fixed cryptographic material**: Known AES-256 and Ed25519 keys
-- **Golden envelope hash**: `8ecc3b2fcb0887dfd6ff3513c0caa3febb2150a920213fa5b622243ad530f34c`
+- **Golden streaming-archive digest**: `f2ee31599f7b279363f0024ed1390e299cff7669c9036b425af91a2fb242c17b` (`vectors::tests::golden_trst_digest_is_stable`)
+- **Golden receipts-envelope v3 preimage hash**: `dee5f8ba2eb0100975eda3f473e91939e9355ac2ab97753a8dc18a2c38991f4c` (216-byte preimage; `envelope::tests::test_golden_header_preimage_and_sig`)
 
 **Validation Tests:**
 1. **Format compliance**: `cargo test vectors::tests::golden_trst_digest_is_stable`
-2. **Round-trip integrity**: `cargo test golden_envelope_roundtrip`  
-3. **Tamper detection**: `cargo test tamper_fails_on_manifest_change`
+2. **Round-trip integrity**: `cargo test envelope::tests::test_v3_seal_unseal_roundtrip`
+3. **Tamper detection**: `cargo test envelope::tests::test_header_sig_binds_beneficiary_id` (and the other `test_header_sig_binds_*` / splice / dispatch tests)
 
 ### 8.2. Integration Testing
 

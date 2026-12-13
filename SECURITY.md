@@ -50,7 +50,7 @@ Sealedge implements privacy-preserving edge data encryption with the following s
    beneficiaries. Do not mistake chain verification for settlement finality. The
    module is unstable/pre-P0.
 
-### Current Security Status (v6.0)
+### Current Security Status (v7.0)
 
 **✅ Implemented Security Features:**
 - AES-256-GCM authenticated encryption
@@ -71,13 +71,18 @@ Sealedge implements privacy-preserving edge data encryption with the following s
 - **CORS Hardening**: Restrictive CORS policies for verify-only and postgres platform builds
 - **YubiKey Hardware Integration**: Hardware-backed signing and attestation via `yubikey` crate
 - **Digital Receipt System**: Cryptographic ownership chains with attack resistance
+- **Envelope v3 Authenticated Header** (v7.0): `header_sig` binds the beneficiary (identity + key-agreement key), sender key-agreement key, salt, metadata, and the ordered chunk-manifest hashes — a public verifier detects any post-seal rewrite; layout pinned by a golden vector
+- **Signing/DH Key Separation** (v7.0): envelope confidentiality uses an independent X25519 key-agreement key; the Ed25519 key signs only — no envelope-layer path converts signing material to key-agreement material
+- **Policy-Gated Legacy Reader** (v7.0): v2 receipt envelopes are readable only through the explicit `AllowLegacyV2` policy token; public screens reject v2 outright; unknown versions fail closed
+- **Fail-Closed JWS Verifier** (v7.0): platform receipt/witness tokens verify with pinned issuer claim, exact `EdDSA` algorithm match, `crit` rejection, and duplicate-`kid` refusal
 - **Software Attestation**: Tamper-evident build provenance with Ed25519 signatures
 - **45+ Dedicated Security Tests**: Covering timestamp validation, error handling, permissions, and cryptographic correctness (v2.3–v2.4)
 - **Multi-Profile Archive Support**: cam.video, sensor, audio, and log archive profiles
 
 **📋 Planned Security Features:**
 - TPM and HSM key storage backends
-- Key rotation and revocation mechanisms
+- Identity↔key-agreement binding (certificate/attestation) for beneficiary bundles — closes the issuer-assertion residual (T17)
+- Session-key signing/DH separation in the network transport (`auth.rs`)
 - Enhanced rate limiting and monitoring
 - Security audit logging
 - Post-quantum cryptography readiness

@@ -80,7 +80,7 @@ platform-server (Rust, Axum HTTP) <-> postgres (internal network, no external po
 | Signing (hardware) | ECDSA P-256 | YubiKey PIV slot 9c, YubiKey-generated X.509 certs | `yubikey` crate; "ecdsa-p256:BASE64" wire prefix |
 | Symmetric encryption | AES-256-GCM | Per-chunk envelope encryption; SEALEDGE-KEY-V2 key-at-rest | Authenticated encryption with 128-bit tags |
 | Symmetric encryption | XChaCha20-Poly1305 | .seal chunk encryption (crypto.rs) | Extended nonce variant, resistant to nonce misuse |
-| Key derivation (envelope) | HKDF-SHA256 (RFC 5869) | v2 envelope key derivation | Single Extract+Expand, 40-byte OKM (32-byte AES key + 8-byte nonce prefix); info = "SEALEDGE_ENVELOPE_V1" |
+| Key derivation (envelope) | HKDF-SHA256 (RFC 5869) | v3 receipts envelope: native X25519 ECDH (signing/DH separation), 40-byte OKM (32-byte AES key + 8-byte nonce prefix); info = "SEALEDGE_ENVELOPE_V3". Frozen v2 reader keeps info = "SEALEDGE_ENVELOPE_V1" (AllowLegacyV2-gated) | Single Extract+Expand |
 | Key derivation (at rest) | PBKDF2-HMAC-SHA256 | SEALEDGE-KEY-V2 key-at-rest; Keyring backend | 600,000 iterations (OWASP 2023); 32-byte salt; min 300,000 enforced |
 | Session key derivation | X25519 ECDH | Mutual-auth network transport session keys | BLAKE3 domain-separated KDF post-ECDH |
 | Hash / chain | BLAKE3 | Continuity chain (genesis seed: blake3("sealedge:genesis")), segment linking, receipt binding | Non-cryptographic-signing usage; collision resistance only |
@@ -178,12 +178,19 @@ See **RSA Vulnerability History** section for full timeline.
 
 **Attack Vectors**: Downgrade attack, tooling that re-introduces v1 handling, nonce collision in high-volume usage.
 
-**Status**: MITIGATED (v2.2)
+**Status**: MITIGATED (v2.2; superseded by v3 in v7.0)
 
 **Mitigations**:
 - v1 envelope format removed entirely in v2.2 — no code path produces or consumes v1 envelopes
-- Codebase is v2-only: single HKDF derivation per envelope, deterministic counter nonces (nonce_prefix[8] || chunk_index[3] || last_flag[1] = 12-byte nonce), no per-chunk re-derivation
-- HKDF domain separation: info parameter = "SEALEDGE_ENVELOPE_V1" binds the derived key to Sealedge context
+- The receipts envelope format is **v3** as of v7.0: single HKDF derivation per
+  envelope over a native X25519 ECDH shared secret (signing/DH key separation),
+  deterministic counter nonces (nonce_prefix[8] || chunk_index[3] || last_flag[1]
+  = 12-byte nonce), no per-chunk re-derivation
+- HKDF domain separation: info = "SEALEDGE_ENVELOPE_V3" for v3; the frozen
+  read-only v2 reader keeps the historical info = "SEALEDGE_ENVELOPE_V1" and is
+  reachable only through the explicit `AllowLegacyV2` policy (see T17)
+- Unknown version bytes fail closed at dispatch (bincode byte 0 / JSON `version`
+  field) — no try-both, no serde defaults on new fields
 
 ---
 
@@ -415,6 +422,62 @@ attestation of an oversized binary/SBOM.
 - The platform HTTP layer's own request-body limit is separate (T-DoS on the
   network layer, `RequestBodyLimitLayer`); H3 addresses the file/archive paths.
 
+---
+
+### T17: Receipt Envelope Malleability & Legacy Downgrade (Envelope v3, cyberscan #1 P1b)
+
+**Threat**: An adversary rewrites an envelope-level field of a sealed receipt —
+most importantly the beneficiary — to redirect it, or downgrades/seals a
+legacy-format envelope to dodge the authenticated header. In v2, every
+envelope-level field (beneficiary identity and key, salt, metadata) was
+cleartext and unsigned: the per-chunk signatures covered only the chunk
+manifests, so a rewritten beneficiary still "verified" publicly (the
+malleable-beneficiary gap, cyberscan #1 P1b).
+
+**Attack Vectors**: Beneficiary rewrite on any hop (the last hop has no
+successor hash-link to catch it); splicing chunks across same-issuer envelopes;
+presenting a v2 envelope to a verifier that assumes current-format guarantees.
+
+**Status**: MITIGATED (v7.0)
+
+**Mitigations**:
+- **`header_sig` (v3)**: Ed25519 signature over a frozen 13-row little-endian
+  preimage binding the version, verifying key, sender key-agreement key,
+  beneficiary identity **and** key-agreement key, HKDF salt, metadata, and the
+  ordered chunk-manifest hashes. Any post-seal rewrite of an envelope-level
+  field fails public `verify()` with no decryption keys. Layout pinned by a
+  golden vector (`dee5f8ba…91f4c`).
+- **Signing/DH key separation**: confidentiality derives from native X25519
+  ECDH between the issuer's and beneficiary's key-agreement keys — the Ed25519
+  signing key never provides confidentiality, so signing-key compromise cannot
+  decrypt and no code path converts Ed25519 material to X25519.
+- **Policy-gated legacy**: the frozen `LegacyEnvelopeV2` reader preserves the
+  historical derivation verbatim, but its `verify`/`unseal` are crate-private —
+  reading a v2 envelope requires the explicit `AllowLegacyV2` policy token at
+  the call site. Public screens (`AnyEnvelope::verify`,
+  `signature_continuity_screen`) reject any v2 hop outright; version dispatch
+  fails closed on unknown versions.
+- **Chunk-set binding**: the preimage covers exactly `chunk_count` ordered
+  chunk-manifest hashes — dropped, duplicated, gappy, or manifest-altered chunk
+  sets fail verification. Same-issuer ciphertext splices with *identical*
+  manifests remain publicly invisible but always fail the beneficiary's AEAD
+  gate (per-envelope random salt ⇒ different derived key): corruption-only,
+  never forgery.
+
+**Residual risk**:
+- The (id, ka) bundle is **issuer-asserted**: the header signature binds the
+  pair the issuer sealed to; it does not derive one key from the other, so a
+  malicious issuer could pair Bob's identity with Mallory's key-agreement key.
+  Closing this needs identity↔KA binding (certificate/attestation) — future
+  work, same trust level as v2.
+- Ciphertexts are not in the preimage (row 13 binds manifest hashes): the
+  public attestation covers the header and manifests; content authenticity
+  remains the key-holder's AEAD check.
+- The network transport's session-key path (`auth.rs`) still converts the
+  Ed25519 key to X25519 for ECDH — transport sessions are short-lived and
+  mutually authenticated, but the envelope-layer separation does not extend
+  there yet (tracked follow-up).
+
 ## RSA Vulnerability History
 
 This section documents the full lifecycle of RUSTSEC-2023-0071 (Marvin Attack) in Sealedge.
@@ -459,6 +522,7 @@ RUSTSEC-2023-0071 was removed from `.cargo/audit.toml`. `cargo-audit` now passes
 | T14: Cross-archive integrity (chronicle + witness, H1) | MITIGATED | v6.x (H1) |
 | T15: Key lifecycle — rotation & revocation (H1 Phase 2) | MITIGATED | v6.x (H1 P2) |
 | T16: Resource exhaustion — memory DoS on I/O paths (H3) | MITIGATED | v6.x (H3) |
+| T17: Receipt envelope malleability & legacy downgrade (v3) | MITIGATED | v7.0 (cyberscan #1) |
 
 ---
 
