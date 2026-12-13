@@ -45,7 +45,7 @@ struct JwsWitnessPayload {
 /// Sign a witness receipt as an EdDSA JWS using the platform's current JWKS key.
 pub fn sign_witness_jws(receipt: &WitnessReceipt, key_manager: &KeyManager) -> Result<String> {
     let payload = JwsWitnessPayload {
-        iss: "sealedge-verify-service".to_string(),
+        iss: super::jws_verify::SERVICE_ISS.to_string(),
         sub: receipt.device_pub.clone(),
         typ: "witness".to_string(),
         iat: chrono::Utc::now().timestamp(),
@@ -84,7 +84,7 @@ pub async fn sign_receipt_jws(
     let exp = now + ttl_secs as i64;
 
     let payload = JwsPayload {
-        iss: "sealedge-verify-service".to_string(),
+        iss: super::jws_verify::SERVICE_ISS.to_string(),
         // The subject is the cryptographic signer (the verifying public key), not
         // the client-supplied device_id (C3). The device_id — trustworthy only
         // when receipt.device_registered is true — remains inside the receipt.

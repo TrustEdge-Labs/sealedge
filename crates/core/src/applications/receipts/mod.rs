@@ -29,24 +29,42 @@
 //! ## Usage
 //!
 //! ```rust
-//! use sealedge_core::{OwnershipReceipt, create_receipt, assign_receipt};
+//! use sealedge_core::{
+//!     AllowLegacyV2, AnyEnvelope, OwnershipReceipt, BeneficiaryKeys, IssuerKeys,
+//!     create_receipt, assign_receipt,
+//! };
 //! use ed25519_dalek::SigningKey;
 //! use sealedge_core::os_rng;
 //!
-//! // Create signing keys for Alice and Bob
-//! let alice_key = SigningKey::generate(&mut os_rng());
-//! let bob_key = SigningKey::generate(&mut os_rng());
+//! // Key bundles: Ed25519 signing (identity) + independent X25519 key agreement
+//! # fn bundle() -> (SigningKey, x25519_dalek::StaticSecret) {
+//! #     (SigningKey::generate(&mut os_rng()), x25519_dalek::StaticSecret::random_from_rng(&mut os_rng()))
+//! # }
+//! # let (alice_signing, alice_ka) = bundle();
+//! # let (bob_signing, bob_ka) = bundle();
+//! # let (charlie_signing, charlie_ka) = bundle();
 //!
 //! // Alice creates an original receipt for 1000 units
-//! let receipt_envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, Some("Payment for services".to_string()))?;
+//! let receipt_envelope = create_receipt(
+//!     IssuerKeys { signing: &alice_signing, ka: &alice_ka },
+//!     BeneficiaryKeys { id: &bob_signing.verifying_key(), ka: &x25519_dalek::PublicKey::from(&bob_ka) },
+//!     1000,
+//!     Some("Payment for services".to_string()),
+//! )?;
 //!
-//! // Bob can now assign the receipt to Charlie
-//! let charlie_key = SigningKey::generate(&mut os_rng());
-//! let assignment_envelope = assign_receipt(&receipt_envelope, &bob_key, &charlie_key.verifying_key(), Some("Transfer to Charlie".to_string()))?;
+//! // Bob can now assign the receipt to Charlie (AllowLegacyV2 names the
+//! // policy that would let a v2 predecessor be read; this chain is pure v3)
+//! let assignment_envelope = assign_receipt(
+//!     &AnyEnvelope::V3(receipt_envelope),
+//!     IssuerKeys { signing: &bob_signing, ka: &bob_ka },
+//!     BeneficiaryKeys { id: &charlie_signing.verifying_key(), ka: &x25519_dalek::PublicKey::from(&charlie_ka) },
+//!     Some("Transfer to Charlie".to_string()),
+//!     AllowLegacyV2,
+//! )?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use crate::Envelope;
+use crate::{AllowLegacyV2, AnyEnvelope, BeneficiaryKey, BeneficiaryKeys, Envelope, IssuerKeys};
 use anyhow::{Context, Result};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -168,22 +186,26 @@ impl OwnershipReceipt {
 /// the business logic (OwnershipReceipt), then hands it to the Security Guard (Envelope::seal)
 /// to secure it in a tamper-proof container.
 ///
+/// The receipt's identity layer stays Ed25519 (`OwnershipReceipt` fields);
+/// envelope confidentiality rides on the independent X25519 key-agreement
+/// keys in `issuer`/`beneficiary` (v3 key separation).
+///
 /// # Arguments
-/// * `issuer_key` - The private key of the entity creating the receipt
-/// * `beneficiary_key` - The public key of the entity receiving the receipt
+/// * `issuer` - The issuer's key bundle (Ed25519 signing + X25519 KA)
+/// * `beneficiary` - The beneficiary's key bundle (Ed25519 identity + X25519 KA)
 /// * `amount` - The value being claimed
 /// * `description` - Optional description for this receipt
 ///
 /// # Returns
 /// A secure Envelope containing the receipt, or an error if creation fails
 pub fn create_receipt(
-    issuer_key: &SigningKey,
-    beneficiary_key: &VerifyingKey,
+    issuer: IssuerKeys<'_>,
+    beneficiary: BeneficiaryKeys<'_>,
     amount: u64,
     description: Option<String>,
 ) -> Result<Envelope> {
     // The Contract Writer creates the business logic
-    let receipt = OwnershipReceipt::new_origin(issuer_key, beneficiary_key, amount, description);
+    let receipt = OwnershipReceipt::new_origin(issuer.signing, beneficiary.id, amount, description);
 
     // Validate the business rules
     receipt
@@ -194,8 +216,7 @@ pub fn create_receipt(
     let payload = serde_json::to_vec(&receipt).context("Failed to serialize receipt")?;
 
     // Hand the payload to the Security Guard (Envelope::seal) to secure it
-    Envelope::seal(&payload, issuer_key, beneficiary_key)
-        .context("Failed to seal receipt in envelope")
+    Envelope::seal(&payload, issuer, beneficiary).context("Failed to seal receipt in envelope")
 }
 
 /// Assigns an existing OwnershipReceipt to a new beneficiary, creating a new chained Envelope.
@@ -203,37 +224,55 @@ pub fn create_receipt(
 /// This creates a new link in the ownership chain. The current beneficiary (assigner)
 /// creates a new receipt assigning their claim to someone else.
 ///
+/// `AllowLegacyV2` is required so a mixed-version chain cannot be read by
+/// accident: a v2 predecessor is accepted (with v2's documented caveat that
+/// its header metadata is unauthenticated) only when the call site names the
+/// policy. The assigner's Ed25519 identity is still checked against the
+/// predecessor's beneficiary, and the predecessor is unsealed with the key
+/// kind matching its version.
+///
 /// # Arguments
 /// * `previous_envelope` - The envelope containing the previous receipt
-/// * `assigner_key` - The private key of the current beneficiary (who is assigning)
-/// * `new_beneficiary_key` - The public key of the new beneficiary
+/// * `assigner` - The assigner's key bundle (current beneficiary)
+/// * `new_beneficiary` - The new beneficiary's key bundle
 /// * `description` - Optional description for this assignment
+/// * `policy` - `AllowLegacyV2` token (names legacy acceptance at the call site)
 ///
 /// # Returns
 /// A new secure Envelope containing the assignment receipt, or an error
 pub fn assign_receipt(
-    previous_envelope: &Envelope,
-    assigner_key: &SigningKey,
-    new_beneficiary_key: &VerifyingKey,
+    previous_envelope: &AnyEnvelope,
+    assigner: IssuerKeys<'_>,
+    new_beneficiary: BeneficiaryKeys<'_>,
     description: Option<String>,
+    _policy: AllowLegacyV2,
 ) -> Result<Envelope> {
-    // Security Guard verifies the previous envelope first
-    if !previous_envelope.verify() {
+    // Security Guard verifies the previous envelope first (policy-gated: a v2
+    // predecessor is accepted here because the assigner demonstrably holds
+    // its decryption key below).
+    if !previous_envelope.verify_allowing_legacy(AllowLegacyV2) {
         return Err(anyhow::anyhow!("Previous envelope signature is invalid"));
     }
 
-    // Check that the assigner is actually the current beneficiary
-    let previous_beneficiary = previous_envelope.beneficiary()?;
-    if previous_beneficiary != assigner_key.verifying_key() {
+    // Check that the assigner is actually the current beneficiary (identity
+    // layer: Ed25519, authenticated by header_sig on v3 hops).
+    let previous_beneficiary = previous_envelope.beneficiary_id()?;
+    if previous_beneficiary != assigner.signing.verifying_key() {
         return Err(anyhow::anyhow!(
             "Assigner key does not match previous beneficiary"
         ));
     }
 
-    // Unseal the previous envelope to get the actual amount
-    let previous_payload = previous_envelope
-        .unseal(assigner_key)
-        .context("Failed to unseal previous envelope - assigner key may be invalid")?;
+    // Unseal the previous envelope to get the actual amount. The key kind
+    // must match the hop version (v2: Ed25519 signing key; v3: X25519 KA).
+    let previous_payload = match previous_envelope {
+        AnyEnvelope::V3(_) => {
+            previous_envelope.unseal_allowing_legacy(BeneficiaryKey::Ka(assigner.ka), AllowLegacyV2)
+        }
+        AnyEnvelope::V2(_) => previous_envelope
+            .unseal_allowing_legacy(BeneficiaryKey::Legacy(assigner.signing), AllowLegacyV2),
+    }
+    .context("Failed to unseal previous envelope - assigner key may be invalid")?;
 
     // Deserialize the previous receipt to get the amount
     let previous_receipt: OwnershipReceipt = serde_json::from_slice(&previous_payload)
@@ -247,8 +286,8 @@ pub fn assign_receipt(
 
     // Create the new receipt that represents the assignment
     let assignment_receipt = OwnershipReceipt::new_assignment(
-        assigner_key,
-        new_beneficiary_key,
+        assigner.signing,
+        new_beneficiary.id,
         amount,
         prev_hash,
         description,
@@ -264,7 +303,7 @@ pub fn assign_receipt(
         .context("Failed to serialize assignment receipt")?;
 
     // Hand to Security Guard to seal the new assignment
-    Envelope::seal(&payload, assigner_key, new_beneficiary_key)
+    Envelope::seal(&payload, assigner, new_beneficiary)
         .context("Failed to seal assignment receipt in envelope")
 }
 
@@ -280,12 +319,14 @@ pub fn assign_receipt(
 /// # Returns
 /// The OwnershipReceipt contained in the envelope, or an error
 pub fn extract_receipt(
-    envelope: &Envelope,
-    decryption_key: &SigningKey,
+    envelope: &AnyEnvelope,
+    decryption_key: BeneficiaryKey<'_>,
+    _policy: AllowLegacyV2,
 ) -> Result<OwnershipReceipt> {
-    // Ask the Security Guard to verify and unseal the envelope
+    // Ask the Security Guard to verify and unseal the envelope (key kind must
+    // match the hop version)
     let payload = envelope
-        .unseal(decryption_key)
+        .unseal_allowing_legacy(decryption_key, AllowLegacyV2)
         .context("Failed to unseal envelope")?;
 
     // Deserialize the business logic
@@ -320,12 +361,13 @@ pub fn extract_receipt(
 ///   checkable here.
 /// - **Origin.** The first envelope is not verified to be a genuine genesis
 ///   (`prev_envelope_hash == None`).
-/// - **Beneficiary authenticity.** `beneficiary_key_bytes` is cleartext and is
-///   covered by neither a signature nor the AEAD AAD, so continuity check (2) is
-///   malleable: an attacker can rewrite an envelope's beneficiary — `verify()`
-///   still passes — and graft an attacker-issued successor, and this function
-///   still returns `true`. Binding the beneficiary is a v2→v3 envelope-format
-///   change (fold it into what the issuer signs / the AAD).
+/// - **Beneficiary authenticity (v3).** On v3 hops the beneficiary identity is
+///   authenticated by `header_sig`, so continuity check (2) is no longer
+///   malleable: rewriting a v3 envelope's beneficiary breaks its `header_sig`.
+///   **v2 hops are refused outright by this screen** — a v2 envelope's
+///   beneficiary is cleartext and unauthenticated (cyberscan #1), so a chain
+///   containing one returns `false`. Reading v2 data requires the keyed path
+///   with the explicit [`AllowLegacyV2`] policy (see [`verify_receipt_chain_with_keys`]).
 ///
 /// There is also no double-spend resistance (no ledger). Use this only as a
 /// signature-validity + continuity screen, never as proof of receipt integrity.
@@ -335,19 +377,20 @@ pub fn extract_receipt(
 ///
 /// # Returns
 /// `true` iff (1) and (2) above hold for every link; `false` otherwise (incl. empty).
-pub fn signature_continuity_screen(envelopes: &[Envelope]) -> bool {
+pub fn signature_continuity_screen(envelopes: &[AnyEnvelope]) -> bool {
     if envelopes.is_empty() {
         return false;
     }
 
-    // Verify each envelope individually
+    // Verify each envelope individually. Strict path: a v2 hop fails the
+    // screen outright (its beneficiary is unauthenticated).
     for envelope in envelopes {
         if !envelope.verify() {
             return false;
         }
     }
 
-    // Verify the chain links
+    // Verify the chain links (identity layer: Ed25519, authenticated on v3)
     for i in 1..envelopes.len() {
         let prev_envelope = &envelopes[i - 1];
         let current_envelope = &envelopes[i];
@@ -356,7 +399,7 @@ pub fn signature_continuity_screen(envelopes: &[Envelope]) -> bool {
         let Ok(current_issuer) = current_envelope.issuer() else {
             return false;
         };
-        let Ok(prev_beneficiary) = prev_envelope.beneficiary() else {
+        let Ok(prev_beneficiary) = prev_envelope.beneficiary_id() else {
             return false;
         };
         if current_issuer != prev_beneficiary {
@@ -386,11 +429,19 @@ pub fn signature_continuity_screen(envelopes: &[Envelope]) -> bool {
 ///   malleable-`beneficiary_key_bytes` gap: rewriting it changes `Envelope::hash`
 ///   (breaking the next link) and mismatches the in-payload `beneficiary` here.
 ///
-/// `keys[i]` must be the beneficiary (recipient) signing key for `envelopes[i]`, and
-/// `keys.len()` must equal `envelopes.len()`. Returns `Ok(())` for a valid ownership
-/// chain, otherwise an error naming the first failing invariant. (No double-spend
-/// resistance — there is no ledger.)
-pub fn verify_receipt_chain_with_keys(envelopes: &[Envelope], keys: &[&SigningKey]) -> Result<()> {
+/// `keys[i]` must be the beneficiary key for `envelopes[i]` matching its version
+/// ([`BeneficiaryKey::Ka`] for v3, [`BeneficiaryKey::Legacy`] for v2), and
+/// `keys.len()` must equal `envelopes.len()`. `AllowLegacyV2` is required so a
+/// v2 predecessor cannot be read by accident: with the policy named at the call
+/// site, mixed v2→v3 chains verify (the v2 hop keeps its documented caveat that
+/// its header metadata is unauthenticated; the hash-link still binds its bytes).
+/// Returns `Ok(())` for a valid ownership chain, otherwise an error naming the
+/// first failing invariant. (No double-spend resistance — there is no ledger.)
+pub fn verify_receipt_chain_with_keys(
+    envelopes: &[AnyEnvelope],
+    keys: &[BeneficiaryKey<'_>],
+    _policy: AllowLegacyV2,
+) -> Result<()> {
     if envelopes.is_empty() {
         return Err(anyhow::anyhow!("empty receipt chain"));
     }
@@ -409,7 +460,7 @@ pub fn verify_receipt_chain_with_keys(envelopes: &[Envelope], keys: &[&SigningKe
         .zip(keys)
         .enumerate()
         .map(|(i, (env, key))| {
-            extract_receipt(env, key)
+            extract_receipt(env, *key, AllowLegacyV2)
                 .with_context(|| format!("envelope {i}: unseal/extract failed"))
         })
         .collect::<Result<_>>()?;
@@ -458,7 +509,7 @@ pub fn verify_receipt_chain_with_keys(envelopes: &[Envelope], keys: &[&SigningKe
             ));
         }
         let beneficiary = env
-            .beneficiary()
+            .beneficiary_id()
             .with_context(|| format!("envelope {i}: invalid beneficiary key"))?;
         if receipt.beneficiary != beneficiary.to_bytes() {
             return Err(anyhow::anyhow!(
@@ -476,56 +527,109 @@ mod tests {
     use crate::crypto::os_rng;
     use ed25519_dalek::SigningKey;
 
+    /// A party's key bundle: Ed25519 signing (identity) + independent X25519
+    /// key agreement, mirroring SEALEDGE-KEY-V2.
+    struct Party {
+        signing: SigningKey,
+        vk: ed25519_dalek::VerifyingKey,
+        ka: x25519_dalek::StaticSecret,
+        ka_public: x25519_dalek::PublicKey,
+    }
+
+    impl Party {
+        fn new() -> Self {
+            let signing = SigningKey::generate(&mut os_rng());
+            let ka = x25519_dalek::StaticSecret::random_from_rng(&mut os_rng());
+            let ka_public = x25519_dalek::PublicKey::from(&ka);
+            Self {
+                vk: signing.verifying_key(),
+                signing,
+                ka,
+                ka_public,
+            }
+        }
+
+        fn issuer(&self) -> IssuerKeys<'_> {
+            IssuerKeys {
+                signing: &self.signing,
+                ka: &self.ka,
+            }
+        }
+
+        fn beneficiary(&self) -> BeneficiaryKeys<'_> {
+            BeneficiaryKeys {
+                id: &self.vk,
+                ka: &self.ka_public,
+            }
+        }
+    }
+
+    fn party() -> Party {
+        Party::new()
+    }
+
+    /// Wrap a v3 envelope for the version-dispatched APIs (cloning under the
+    /// hood so the caller keeps its copy).
+    fn any(e: &Envelope) -> AnyEnvelope {
+        AnyEnvelope::V3(e.clone())
+    }
+
     #[test]
     fn test_receipt_creation() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
 
         let receipt = OwnershipReceipt::new_origin(
-            &alice_key,
-            &bob_key.verifying_key(),
+            &alice_key.signing,
+            &bob_key.signing.verifying_key(),
             1000,
             Some("Test receipt".to_string()),
         );
 
         assert_eq!(receipt.amount, 1000);
-        assert_eq!(receipt.issuer, alice_key.verifying_key().to_bytes());
-        assert_eq!(receipt.beneficiary, bob_key.verifying_key().to_bytes());
+        assert_eq!(receipt.issuer, alice_key.signing.verifying_key().to_bytes());
+        assert_eq!(
+            receipt.beneficiary,
+            bob_key.signing.verifying_key().to_bytes()
+        );
         assert!(receipt.is_origin());
         assert!(receipt.validate().is_ok());
     }
 
     #[test]
     fn test_create_receipt_envelope() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
 
         let envelope = create_receipt(
-            &alice_key,
-            &bob_key.verifying_key(),
+            alice_key.issuer(),
+            bob_key.beneficiary(),
             1000,
             Some("Test receipt".to_string()),
         )
         .expect("Failed to create receipt");
 
         assert!(envelope.verify());
-        assert_eq!(envelope.issuer().expect("test"), alice_key.verifying_key());
         assert_eq!(
-            envelope.beneficiary().expect("test"),
-            bob_key.verifying_key()
+            envelope.issuer().expect("test"),
+            alice_key.signing.verifying_key()
+        );
+        assert_eq!(
+            envelope.beneficiary_id().expect("test"),
+            bob_key.signing.verifying_key()
         );
     }
 
     #[test]
     fn test_assign_receipt() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
 
         // Alice creates original receipt for Bob
         let original_envelope = create_receipt(
-            &alice_key,
-            &bob_key.verifying_key(),
+            alice_key.issuer(),
+            bob_key.beneficiary(),
             1000,
             Some("Original receipt".to_string()),
         )
@@ -533,41 +637,44 @@ mod tests {
 
         // Bob assigns to Charlie
         let assignment_envelope = assign_receipt(
-            &original_envelope,
-            &bob_key,
-            &charlie_key.verifying_key(),
+            &any(&original_envelope),
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
             Some("Assignment to Charlie".to_string()),
+            AllowLegacyV2,
         )
         .expect("Failed to assign receipt");
 
         assert!(assignment_envelope.verify());
         assert_eq!(
             assignment_envelope.issuer().expect("test"),
-            bob_key.verifying_key()
+            bob_key.signing.verifying_key()
         );
         assert_eq!(
-            assignment_envelope.beneficiary().expect("test"),
-            charlie_key.verifying_key()
+            assignment_envelope.beneficiary_id().expect("test"),
+            charlie_key.signing.verifying_key()
         );
     }
 
     #[test]
     fn test_invalid_assignment() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
-        let dave_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
+        let dave_key = party();
 
         // Alice creates original receipt for Bob
-        let original_envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
-            .expect("Failed to create receipt");
+        let original_envelope =
+            create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
+                .expect("Failed to create receipt");
 
         // Dave tries to assign (but he's not the beneficiary)
         let result = assign_receipt(
-            &original_envelope,
-            &dave_key, // Dave is not the beneficiary!
-            &charlie_key.verifying_key(),
+            &any(&original_envelope),
+            dave_key.issuer(), // Dave is not the beneficiary!
+            charlie_key.beneficiary(),
             None,
+            AllowLegacyV2,
         );
 
         assert!(result.is_err());
@@ -579,18 +686,24 @@ mod tests {
 
     #[test]
     fn test_receipt_chain_verification() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
 
         // Create a chain: Alice -> Bob -> Charlie
-        let envelope1 = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
+        let envelope1 = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
             .expect("Failed to create receipt");
 
-        let envelope2 = assign_receipt(&envelope1, &bob_key, &charlie_key.verifying_key(), None)
-            .expect("Failed to assign receipt");
+        let envelope2 = assign_receipt(
+            &any(&envelope1),
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
+            None,
+            AllowLegacyV2,
+        )
+        .expect("Failed to assign receipt");
 
-        let chain = vec![envelope1, envelope2];
+        let chain = vec![any(&envelope1), any(&envelope2)];
         assert!(signature_continuity_screen(&chain));
 
         // Test empty chain
@@ -599,17 +712,28 @@ mod tests {
 
     #[test]
     fn test_verify_receipt_chain_with_keys_valid() {
-        let alice = SigningKey::generate(&mut os_rng());
-        let bob = SigningKey::generate(&mut os_rng());
-        let charlie = SigningKey::generate(&mut os_rng());
+        let alice = party();
+        let bob = party();
+        let charlie = party();
 
         // Alice -> Bob (origin) -> Charlie (assignment).
-        let e1 = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
-        let e2 = assign_receipt(&e1, &bob, &charlie.verifying_key(), None).unwrap();
+        let e1 = create_receipt(alice.issuer(), bob.beneficiary(), 1000, None).unwrap();
+        let e2 = assign_receipt(
+            &any(&e1),
+            bob.issuer(),
+            charlie.beneficiary(),
+            None,
+            AllowLegacyV2,
+        )
+        .unwrap();
 
         // keys[i] = beneficiary of envelope i: Bob unseals e1, Charlie unseals e2.
-        verify_receipt_chain_with_keys(&[e1, e2], &[&bob, &charlie])
-            .expect("valid keyed chain must verify");
+        verify_receipt_chain_with_keys(
+            &[any(&e1), any(&e2)],
+            &[BeneficiaryKey::Ka(&bob.ka), BeneficiaryKey::Ka(&charlie.ka)],
+            AllowLegacyV2,
+        )
+        .expect("valid keyed chain must verify");
     }
 
     #[test]
@@ -617,56 +741,98 @@ mod tests {
         // The hash link must bind the exact predecessor envelope. Splice an
         // assignment whose prev_envelope_hash points at envelope A onto a different
         // origin B; the hash link must not match.
-        let alice = SigningKey::generate(&mut os_rng());
-        let bob = SigningKey::generate(&mut os_rng());
-        let charlie = SigningKey::generate(&mut os_rng());
+        let alice = party();
+        let bob = party();
+        let charlie = party();
 
-        let origin_a = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
-        let origin_b = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
-        let assign_from_a =
-            assign_receipt(&origin_a, &bob, &charlie.verifying_key(), None).unwrap();
+        let origin_a = create_receipt(alice.issuer(), bob.beneficiary(), 1000, None).unwrap();
+        let origin_b = create_receipt(alice.issuer(), bob.beneficiary(), 1000, None).unwrap();
+        let assign_from_a = assign_receipt(
+            &any(&origin_a),
+            bob.issuer(),
+            charlie.beneficiary(),
+            None,
+            AllowLegacyV2,
+        )
+        .unwrap();
 
         // Signature-only continuity would pass (issuer/beneficiary still line up)…
         assert!(signature_continuity_screen(&[
-            origin_b.clone(),
-            assign_from_a.clone()
+            any(&origin_b.clone()),
+            any(&assign_from_a.clone())
         ]));
         // …but the keyed hash-link check rejects the wrong predecessor.
-        let err = verify_receipt_chain_with_keys(&[origin_b, assign_from_a], &[&bob, &charlie])
-            .unwrap_err()
-            .to_string();
+        let err = verify_receipt_chain_with_keys(
+            &[any(&origin_b), any(&assign_from_a)],
+            &[BeneficiaryKey::Ka(&bob.ka), BeneficiaryKey::Ka(&charlie.ka)],
+            AllowLegacyV2,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("prev_envelope_hash"), "got: {err}");
     }
 
     #[test]
     fn test_verify_receipt_chain_with_keys_rejects_non_origin_start() {
-        let alice = SigningKey::generate(&mut os_rng());
-        let bob = SigningKey::generate(&mut os_rng());
-        let charlie = SigningKey::generate(&mut os_rng());
-        let dave = SigningKey::generate(&mut os_rng());
+        let alice = party();
+        let bob = party();
+        let charlie = party();
+        let dave = party();
 
-        let e1 = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
-        let e2 = assign_receipt(&e1, &bob, &charlie.verifying_key(), None).unwrap();
-        let e3 = assign_receipt(&e2, &charlie, &dave.verifying_key(), None).unwrap();
+        let e1 = create_receipt(alice.issuer(), bob.beneficiary(), 1000, None).unwrap();
+        let e2 = assign_receipt(
+            &any(&e1),
+            bob.issuer(),
+            charlie.beneficiary(),
+            None,
+            AllowLegacyV2,
+        )
+        .unwrap();
+        let e3 = assign_receipt(
+            &any(&e2),
+            charlie.issuer(),
+            dave.beneficiary(),
+            None,
+            AllowLegacyV2,
+        )
+        .unwrap();
 
         // Start the chain at an assignment (e2) rather than the origin.
-        let err = verify_receipt_chain_with_keys(&[e2, e3], &[&charlie, &dave])
-            .unwrap_err()
-            .to_string();
+        let err = verify_receipt_chain_with_keys(
+            &[any(&e2), any(&e3)],
+            &[
+                BeneficiaryKey::Ka(&charlie.ka),
+                BeneficiaryKey::Ka(&dave.ka),
+            ],
+            AllowLegacyV2,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("not an origin"), "got: {err}");
     }
 
     #[test]
     fn test_verify_receipt_chain_with_keys_rejects_length_mismatch() {
-        let alice = SigningKey::generate(&mut os_rng());
-        let bob = SigningKey::generate(&mut os_rng());
-        let charlie = SigningKey::generate(&mut os_rng());
-        let e1 = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
-        let e2 = assign_receipt(&e1, &bob, &charlie.verifying_key(), None).unwrap();
+        let alice = party();
+        let bob = party();
+        let charlie = party();
+        let e1 = create_receipt(alice.issuer(), bob.beneficiary(), 1000, None).unwrap();
+        let e2 = assign_receipt(
+            &any(&e1),
+            bob.issuer(),
+            charlie.beneficiary(),
+            None,
+            AllowLegacyV2,
+        )
+        .unwrap();
 
-        let err = verify_receipt_chain_with_keys(&[e1, e2], &[&bob])
-            .unwrap_err()
-            .to_string();
+        let err = verify_receipt_chain_with_keys(
+            &[any(&e1), any(&e2)],
+            &[BeneficiaryKey::Ka(&bob.ka)],
+            AllowLegacyV2,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
             err.contains("one beneficiary key per envelope"),
             "got: {err}"
@@ -680,28 +846,35 @@ mod tests {
         // correct beneficiary (charlie), correct hash link back to e1 — so ONLY the
         // amount is wrong. This is the invariant assign_receipt can never violate on
         // its own, so it needs a hand-built envelope to reach.
-        let alice = SigningKey::generate(&mut os_rng());
-        let bob = SigningKey::generate(&mut os_rng());
-        let charlie = SigningKey::generate(&mut os_rng());
+        let alice = party();
+        let bob = party();
+        let charlie = party();
 
-        let e1 = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
+        let e1 = create_receipt(alice.issuer(), bob.beneficiary(), 1000, None).unwrap();
         let inflated = OwnershipReceipt::new_assignment(
-            &bob,
-            &charlie.verifying_key(),
+            &bob.signing,
+            &charlie.signing.verifying_key(),
             5000, // != previous amount (1000)
             e1.hash().unwrap(),
             None,
         );
         let payload = serde_json::to_vec(&inflated).unwrap();
-        let e2 = Envelope::seal(&payload, &bob, &charlie.verifying_key()).unwrap();
+        let e2 = Envelope::seal(&payload, bob.issuer(), charlie.beneficiary()).unwrap();
 
         // Public signature-only continuity is fooled (parties and signatures are
         // genuine, and it can't read the encrypted amount)…
-        assert!(signature_continuity_screen(&[e1.clone(), e2.clone()]));
+        assert!(signature_continuity_screen(&[
+            any(&e1.clone()),
+            any(&e2.clone())
+        ]));
         // …but the keyed verifier decrypts and rejects the amount discontinuity.
-        let err = verify_receipt_chain_with_keys(&[e1, e2], &[&bob, &charlie])
-            .unwrap_err()
-            .to_string();
+        let err = verify_receipt_chain_with_keys(
+            &[any(&e1), any(&e2)],
+            &[BeneficiaryKey::Ka(&bob.ka), BeneficiaryKey::Ka(&charlie.ka)],
+            AllowLegacyV2,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("amount"), "got: {err}");
     }
 
@@ -712,43 +885,126 @@ mod tests {
         // party-authenticity check stands between the attacker and a rewritten
         // recipient. Seal a legitimate assignment to charlie, then rewrite the
         // envelope's unauthenticated beneficiary field to the attacker.
-        let alice = SigningKey::generate(&mut os_rng());
-        let bob = SigningKey::generate(&mut os_rng());
-        let charlie = SigningKey::generate(&mut os_rng());
-        let attacker = SigningKey::generate(&mut os_rng());
+        let alice = party();
+        let bob = party();
+        let charlie = party();
+        let attacker = party();
 
-        let e1 = create_receipt(&alice, &bob.verifying_key(), 1000, None).unwrap();
-        let mut e2 = assign_receipt(&e1, &bob, &charlie.verifying_key(), None).unwrap();
+        let e1 = create_receipt(alice.issuer(), bob.beneficiary(), 1000, None).unwrap();
+        let mut e2 = assign_receipt(
+            &any(&e1),
+            bob.issuer(),
+            charlie.beneficiary(),
+            None,
+            AllowLegacyV2,
+        )
+        .unwrap();
 
         // The chain is valid before tampering.
-        verify_receipt_chain_with_keys(&[e1.clone(), e2.clone()], &[&bob, &charlie])
-            .expect("untampered chain must verify");
+        verify_receipt_chain_with_keys(
+            &[any(&e1.clone()), any(&e2.clone())],
+            &[BeneficiaryKey::Ka(&bob.ka), BeneficiaryKey::Ka(&charlie.ka)],
+            AllowLegacyV2,
+        )
+        .expect("untampered chain must verify");
 
-        // Attacker flips the beneficiary field. It is not covered by the chunk
-        // signatures, so the envelope still self-verifies and still unseals with
-        // charlie's key (decryption keys off verifying_key_bytes, not this field)…
-        e2.overwrite_beneficiary_for_test(attacker.verifying_key().to_bytes());
-        assert!(e2.verify(), "rewritten envelope still passes bare verify()");
-
-        // …but the in-payload beneficiary (charlie) no longer matches the envelope
-        // beneficiary field (attacker), so party-authenticity rejects it.
-        let err = verify_receipt_chain_with_keys(&[e1, e2], &[&bob, &charlie])
-            .unwrap_err()
-            .to_string();
+        // Attacker flips the beneficiary identity field. Under v3 the header
+        // signature covers this field, so the rewrite is detected by the
+        // envelope's own public verification — no keys needed.
+        e2.overwrite_beneficiary_id_for_test(attacker.signing.verifying_key().to_bytes());
         assert!(
-            err.contains("receipt beneficiary does not match the envelope beneficiary"),
-            "got: {err}"
+            !e2.verify(),
+            "v3 header signature must reject a rewritten beneficiary id"
         );
+
+        // The keyed verifier rejects it as well (its first step is verify()).
+        let err = verify_receipt_chain_with_keys(
+            &[any(&e1), any(&e2)],
+            &[BeneficiaryKey::Ka(&bob.ka), BeneficiaryKey::Ka(&charlie.ka)],
+            AllowLegacyV2,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unseal/extract failed"), "got: {err}");
+    }
+
+    #[test]
+    fn test_mixed_v2_v3_chain_transitions() {
+        // Amendment 1 transition: a legacy v2 origin (beneficiary DH key was
+        // the Ed25519 key via scalar conversion) assigned onward under v3.
+        // Reading the v2 hop requires the AllowLegacyV2 policy and the
+        // beneficiary's SIGNING key; the new hop is pure v3.
+        let alice = party();
+        let bob = party();
+        let charlie = party();
+
+        // v2 origin: Alice -> Bob, sealed with the frozen v2 derivation.
+        let origin_receipt =
+            OwnershipReceipt::new_origin(&alice.signing, &bob.signing.verifying_key(), 1000, None);
+        let payload = serde_json::to_vec(&origin_receipt).expect("serialize");
+        let v2_origin = crate::envelope_legacy::LegacyEnvelopeV2::seal_for_test(
+            &payload,
+            &alice.signing,
+            &bob.signing.verifying_key(),
+        )
+        .expect("legacy fixture");
+
+        // Bob assigns onward under v3 (his X25519 ka is used from here on).
+        let v3_assignment = assign_receipt(
+            &AnyEnvelope::V2(v2_origin.clone()),
+            bob.issuer(),
+            charlie.beneficiary(),
+            Some("v2 origin, v3 assignment".to_string()),
+            AllowLegacyV2,
+        )
+        .expect("mixed-version assignment must work under the policy");
+
+        // The keyed verifier walks the version boundary: Legacy key for the
+        // v2 hop, Ka key for the v3 hop.
+        verify_receipt_chain_with_keys(
+            &[
+                AnyEnvelope::V2(v2_origin),
+                AnyEnvelope::V3(v3_assignment.clone()),
+            ],
+            &[
+                BeneficiaryKey::Legacy(&bob.signing),
+                BeneficiaryKey::Ka(&charlie.ka),
+            ],
+            AllowLegacyV2,
+        )
+        .expect("mixed chain must verify under the policy");
+
+        // The amount survived the version transition.
+        let unsealed = v3_assignment.unseal(&charlie.ka).expect("unseal v3");
+        let receipt: OwnershipReceipt = serde_json::from_slice(&unsealed).expect("receipt");
+        assert_eq!(receipt.amount, 1000);
+
+        // The public screen never touches legacy: any V2 hop fails it.
+        assert!(!signature_continuity_screen(&[
+            AnyEnvelope::V2(
+                crate::envelope_legacy::LegacyEnvelopeV2::seal_for_test(
+                    &payload,
+                    &alice.signing,
+                    &bob.signing.verifying_key(),
+                )
+                .expect("fixture")
+            ),
+            AnyEnvelope::V3(v3_assignment),
+        ]));
     }
 
     #[test]
     fn test_receipt_validation() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
 
         // Valid receipt
-        let valid_receipt =
-            OwnershipReceipt::new_origin(&alice_key, &bob_key.verifying_key(), 1000, None);
+        let valid_receipt = OwnershipReceipt::new_origin(
+            &alice_key.signing,
+            &bob_key.signing.verifying_key(),
+            1000,
+            None,
+        );
         assert!(valid_receipt.validate().is_ok());
 
         // Invalid receipt - zero amount
@@ -768,13 +1024,13 @@ mod tests {
 
     #[test]
     fn test_envelope_unseal_integration() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
 
         // Create a receipt envelope
         let envelope = create_receipt(
-            &alice_key,
-            &bob_key.verifying_key(),
+            alice_key.issuer(),
+            bob_key.beneficiary(),
             1000,
             Some("Test payment".to_string()),
         )
@@ -785,7 +1041,7 @@ mod tests {
 
         // Bob should be able to unseal the envelope
         let unsealed_data = envelope
-            .unseal(&bob_key)
+            .unseal(&bob_key.ka)
             .expect("Failed to unseal envelope");
 
         // Deserialize the receipt from the unsealed data
@@ -794,45 +1050,49 @@ mod tests {
 
         // Verify the receipt data matches what we expect
         assert_eq!(receipt.amount, 1000);
-        assert_eq!(receipt.issuer, alice_key.verifying_key().to_bytes());
-        assert_eq!(receipt.beneficiary, bob_key.verifying_key().to_bytes());
+        assert_eq!(receipt.issuer, alice_key.signing.verifying_key().to_bytes());
+        assert_eq!(
+            receipt.beneficiary,
+            bob_key.signing.verifying_key().to_bytes()
+        );
         assert_eq!(receipt.description, Some("Test payment".to_string()));
         assert!(receipt.is_origin());
     }
 
     #[test]
     fn test_complete_receipt_chain_with_decryption() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
 
         // Step 1: Alice creates original receipt for Bob (1000 units)
         let envelope1 = create_receipt(
-            &alice_key,
-            &bob_key.verifying_key(),
+            alice_key.issuer(),
+            bob_key.beneficiary(),
             1000,
             Some("Original payment".to_string()),
         )
         .expect("Failed to create receipt");
 
         // Step 2: Bob unseals to verify he received 1000 units
-        let unsealed1 = envelope1.unseal(&bob_key).expect("Bob failed to unseal");
+        let unsealed1 = envelope1.unseal(&bob_key.ka).expect("Bob failed to unseal");
         let receipt1: OwnershipReceipt =
             serde_json::from_slice(&unsealed1).expect("Failed to deserialize receipt1");
         assert_eq!(receipt1.amount, 1000);
 
         // Step 3: Bob assigns to Charlie
         let envelope2 = assign_receipt(
-            &envelope1,
-            &bob_key,
-            &charlie_key.verifying_key(),
+            &any(&envelope1),
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
             Some("Transfer to Charlie".to_string()),
+            AllowLegacyV2,
         )
         .expect("Failed to assign receipt");
 
         // Step 4: Charlie unseals to verify the amount
         let unsealed2 = envelope2
-            .unseal(&charlie_key)
+            .unseal(&charlie_key.ka)
             .expect("Charlie failed to unseal");
         let receipt2: OwnershipReceipt =
             serde_json::from_slice(&unsealed2).expect("Failed to deserialize receipt2");
@@ -843,16 +1103,16 @@ mod tests {
         );
 
         // Verify chain integrity
-        let chain = vec![envelope1, envelope2];
+        let chain = vec![any(&envelope1), any(&envelope2)];
         assert!(signature_continuity_screen(&chain));
     }
 
     #[test]
     fn test_envelope_tampering_detection() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
 
-        let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
+        let envelope = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
             .expect("Failed to create receipt");
 
         // Verify original envelope is valid
@@ -875,7 +1135,7 @@ mod tests {
             );
 
             // Unsealing should also fail
-            let result = tampered_envelope.unseal(&bob_key);
+            let result = tampered_envelope.unseal(&bob_key.ka);
             assert!(result.is_err(), "Unsealing tampered envelope should fail");
         }
         // If deserialization fails, that's also acceptable (tampered data is invalid)
@@ -883,64 +1143,71 @@ mod tests {
 
     #[test]
     fn test_wrong_key_unseal_fails() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
 
         // Alice creates envelope for Bob
-        let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
+        let envelope = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
             .expect("Failed to create receipt");
 
         // Bob can unseal (correct key)
-        assert!(envelope.unseal(&bob_key).is_ok());
+        assert!(envelope.unseal(&bob_key.ka).is_ok());
 
         // Charlie cannot unseal (wrong key)
-        assert!(envelope.unseal(&charlie_key).is_err());
+        assert!(envelope.unseal(&charlie_key.ka).is_err());
 
         // Alice cannot unseal (she's the issuer, not beneficiary)
-        assert!(envelope.unseal(&alice_key).is_err());
+        assert!(envelope.unseal(&alice_key.ka).is_err());
     }
 
     #[test]
     fn test_comprehensive_multi_party_chain() {
         // Test a complex chain: Alice -> Bob -> Charlie -> Dave -> Eve
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
-        let dave_key = SigningKey::generate(&mut os_rng());
-        let eve_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
+        let dave_key = party();
+        let eve_key = party();
 
         let original_amount = 50000u64;
 
         // Step 1: Alice creates original receipt for Bob
         let envelope1 = create_receipt(
-            &alice_key,
-            &bob_key.verifying_key(),
+            alice_key.issuer(),
+            bob_key.beneficiary(),
             original_amount,
             Some("Initial payment from Alice to Bob".to_string()),
         )
         .expect("Failed to create initial receipt");
 
         // Verify Bob can unseal and get correct amount
-        let payload1 = envelope1.unseal(&bob_key).expect("Bob failed to unseal");
+        let payload1 = envelope1.unseal(&bob_key.ka).expect("Bob failed to unseal");
         let receipt1: OwnershipReceipt =
             serde_json::from_slice(&payload1).expect("Failed to deserialize");
         assert_eq!(receipt1.amount, original_amount);
-        assert_eq!(receipt1.issuer, alice_key.verifying_key().to_bytes());
-        assert_eq!(receipt1.beneficiary, bob_key.verifying_key().to_bytes());
+        assert_eq!(
+            receipt1.issuer,
+            alice_key.signing.verifying_key().to_bytes()
+        );
+        assert_eq!(
+            receipt1.beneficiary,
+            bob_key.signing.verifying_key().to_bytes()
+        );
 
         // Step 2: Bob assigns to Charlie
         let envelope2 = assign_receipt(
-            &envelope1,
-            &bob_key,
-            &charlie_key.verifying_key(),
+            &any(&envelope1),
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
             Some("Bob assigns to Charlie".to_string()),
+            AllowLegacyV2,
         )
         .expect("Failed to assign to Charlie");
 
         // Verify Charlie can unseal and amount is preserved
         let payload2 = envelope2
-            .unseal(&charlie_key)
+            .unseal(&charlie_key.ka)
             .expect("Charlie failed to unseal");
         let receipt2: OwnershipReceipt =
             serde_json::from_slice(&payload2).expect("Failed to deserialize");
@@ -948,58 +1215,71 @@ mod tests {
             receipt2.amount, original_amount,
             "Amount should be preserved"
         );
-        assert_eq!(receipt2.issuer, bob_key.verifying_key().to_bytes());
-        assert_eq!(receipt2.beneficiary, charlie_key.verifying_key().to_bytes());
+        assert_eq!(receipt2.issuer, bob_key.signing.verifying_key().to_bytes());
+        assert_eq!(
+            receipt2.beneficiary,
+            charlie_key.signing.verifying_key().to_bytes()
+        );
 
         // Step 3: Charlie assigns to Dave
         let envelope3 = assign_receipt(
-            &envelope2,
-            &charlie_key,
-            &dave_key.verifying_key(),
+            &any(&envelope2),
+            charlie_key.issuer(),
+            dave_key.beneficiary(),
             Some("Charlie assigns to Dave".to_string()),
+            AllowLegacyV2,
         )
         .expect("Failed to assign to Dave");
 
         // Step 4: Dave assigns to Eve
         let envelope4 = assign_receipt(
-            &envelope3,
-            &dave_key,
-            &eve_key.verifying_key(),
+            &any(&envelope3),
+            dave_key.issuer(),
+            eve_key.beneficiary(),
             Some("Dave assigns to Eve".to_string()),
+            AllowLegacyV2,
         )
         .expect("Failed to assign to Eve");
 
         // Verify Eve can unseal and amount is still preserved
-        let payload4 = envelope4.unseal(&eve_key).expect("Eve failed to unseal");
+        let payload4 = envelope4.unseal(&eve_key.ka).expect("Eve failed to unseal");
         let receipt4: OwnershipReceipt =
             serde_json::from_slice(&payload4).expect("Failed to deserialize");
         assert_eq!(
             receipt4.amount, original_amount,
             "Amount should be preserved through entire chain"
         );
-        assert_eq!(receipt4.issuer, dave_key.verifying_key().to_bytes());
-        assert_eq!(receipt4.beneficiary, eve_key.verifying_key().to_bytes());
+        assert_eq!(receipt4.issuer, dave_key.signing.verifying_key().to_bytes());
+        assert_eq!(
+            receipt4.beneficiary,
+            eve_key.signing.verifying_key().to_bytes()
+        );
 
         // Verify intermediate parties cannot unseal final envelope
         assert!(
-            envelope4.unseal(&alice_key).is_err(),
+            envelope4.unseal(&alice_key.ka).is_err(),
             "Alice should not be able to unseal final envelope"
         );
         assert!(
-            envelope4.unseal(&bob_key).is_err(),
+            envelope4.unseal(&bob_key.ka).is_err(),
             "Bob should not be able to unseal final envelope"
         );
         assert!(
-            envelope4.unseal(&charlie_key).is_err(),
+            envelope4.unseal(&charlie_key.ka).is_err(),
             "Charlie should not be able to unseal final envelope"
         );
         assert!(
-            envelope4.unseal(&dave_key).is_err(),
+            envelope4.unseal(&dave_key.ka).is_err(),
             "Dave should not be able to unseal final envelope"
         );
 
         // Verify the complete chain
-        let chain = vec![envelope1, envelope2, envelope3, envelope4];
+        let chain = vec![
+            any(&envelope1),
+            any(&envelope2),
+            any(&envelope3),
+            any(&envelope4),
+        ];
         assert!(
             signature_continuity_screen(&chain),
             "Complete chain should be valid"
@@ -1009,16 +1289,16 @@ mod tests {
     #[test]
     fn test_large_amount_precision() {
         // Test with maximum u64 value to ensure no overflow issues
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
 
         let max_amount = u64::MAX;
 
         // Create receipt with maximum amount
         let envelope1 = create_receipt(
-            &alice_key,
-            &bob_key.verifying_key(),
+            alice_key.issuer(),
+            bob_key.beneficiary(),
             max_amount,
             Some("Maximum amount test".to_string()),
         )
@@ -1026,7 +1306,7 @@ mod tests {
 
         // Verify Bob can unseal
         let payload1 = envelope1
-            .unseal(&bob_key)
+            .unseal(&bob_key.ka)
             .expect("Failed to unseal max amount");
         let receipt1: OwnershipReceipt =
             serde_json::from_slice(&payload1).expect("Failed to deserialize");
@@ -1037,16 +1317,17 @@ mod tests {
 
         // Assign to Charlie
         let envelope2 = assign_receipt(
-            &envelope1,
-            &bob_key,
-            &charlie_key.verifying_key(),
+            &any(&envelope1),
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
             Some("Assigning max amount".to_string()),
+            AllowLegacyV2,
         )
         .expect("Failed to assign max amount");
 
         // Verify Charlie gets the correct amount
         let payload2 = envelope2
-            .unseal(&charlie_key)
+            .unseal(&charlie_key.ka)
             .expect("Failed to unseal assigned max amount");
         let receipt2: OwnershipReceipt =
             serde_json::from_slice(&payload2).expect("Failed to deserialize");
@@ -1059,30 +1340,32 @@ mod tests {
     #[test]
     fn test_concurrent_assignments_fail() {
         // Test that the same receipt cannot be assigned twice
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
-        let dave_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
+        let dave_key = party();
 
         // Alice creates receipt for Bob
-        let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
+        let envelope = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
             .expect("Failed to create receipt");
 
         // Bob assigns to Charlie (first assignment)
         let assignment1 = assign_receipt(
-            &envelope,
-            &bob_key,
-            &charlie_key.verifying_key(),
+            &any(&envelope),
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
             Some("First assignment".to_string()),
+            AllowLegacyV2,
         )
         .expect("First assignment should succeed");
 
         // Bob tries to assign the same original envelope to Dave (should work - different chain)
         let assignment2 = assign_receipt(
-            &envelope,
-            &bob_key,
-            &dave_key.verifying_key(),
+            &any(&envelope),
+            bob_key.issuer(),
+            dave_key.beneficiary(),
             Some("Second assignment".to_string()),
+            AllowLegacyV2,
         )
         .expect("Second assignment of original should succeed");
 
@@ -1092,10 +1375,11 @@ mod tests {
 
         // But Charlie cannot assign Dave's envelope (wrong key)
         let invalid_assignment = assign_receipt(
-            &assignment2,
-            &charlie_key, // Charlie doesn't own Dave's envelope
-            &alice_key.verifying_key(),
+            &any(&assignment2),
+            charlie_key.issuer(), // Charlie doesn't own Dave's envelope
+            alice_key.beneficiary(),
             None,
+            AllowLegacyV2,
         );
         assert!(
             invalid_assignment.is_err(),
@@ -1105,17 +1389,20 @@ mod tests {
 
     #[test]
     fn test_envelope_metadata_integrity() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
 
-        let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
+        let envelope = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
             .expect("Failed to create receipt");
 
         // Verify envelope metadata
-        assert_eq!(envelope.issuer().expect("test"), alice_key.verifying_key());
         assert_eq!(
-            envelope.beneficiary().expect("test"),
-            bob_key.verifying_key()
+            envelope.issuer().expect("test"),
+            alice_key.signing.verifying_key()
+        );
+        assert_eq!(
+            envelope.beneficiary_id().expect("test"),
+            bob_key.signing.verifying_key()
         );
         assert!(envelope.verify(), "Envelope should verify");
 
@@ -1125,7 +1412,7 @@ mod tests {
         assert_eq!(hash1, hash2, "Hash should be deterministic");
 
         // Create identical envelope and verify different hash
-        let envelope2 = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
+        let envelope2 = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
             .expect("Failed to create second receipt");
 
         let hash3 = envelope2.hash().unwrap();
@@ -1137,11 +1424,11 @@ mod tests {
 
     #[test]
     fn test_zero_amount_validation() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
 
         // Attempt to create receipt with zero amount should fail
-        let result = create_receipt(&alice_key, &bob_key.verifying_key(), 0, None);
+        let result = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 0, None);
         assert!(
             result.is_err(),
             "Zero amount receipt should fail validation"
@@ -1156,23 +1443,23 @@ mod tests {
 
     #[test]
     fn test_description_handling() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
 
         let long_description = "A".repeat(1000); // Very long description
 
         // Create receipt with long description
         let envelope1 = create_receipt(
-            &alice_key,
-            &bob_key.verifying_key(),
+            alice_key.issuer(),
+            bob_key.beneficiary(),
             1000,
             Some(long_description.clone()),
         )
         .expect("Failed to create receipt with long description");
 
         // Verify description is preserved
-        let payload1 = envelope1.unseal(&bob_key).expect("Failed to unseal");
+        let payload1 = envelope1.unseal(&bob_key.ka).expect("Failed to unseal");
         let receipt1: OwnershipReceipt =
             serde_json::from_slice(&payload1).expect("Failed to deserialize");
         assert_eq!(receipt1.description, Some(long_description.clone()));
@@ -1180,16 +1467,17 @@ mod tests {
         // Assign with different description
         let assignment_desc = "Assignment with different description";
         let envelope2 = assign_receipt(
-            &envelope1,
-            &bob_key,
-            &charlie_key.verifying_key(),
+            &any(&envelope1),
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
             Some(assignment_desc.to_string()),
+            AllowLegacyV2,
         )
         .expect("Failed to assign with description");
 
         // Verify new description
         let payload2 = envelope2
-            .unseal(&charlie_key)
+            .unseal(&charlie_key.ka)
             .expect("Failed to unseal assignment");
         let receipt2: OwnershipReceipt =
             serde_json::from_slice(&payload2).expect("Failed to deserialize");
@@ -1203,27 +1491,28 @@ mod tests {
     #[test]
     fn test_cryptographic_key_isolation() {
         // Ensure that keys are properly isolated and cannot be used interchangeably
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
-        let eve_key = SigningKey::generate(&mut os_rng()); // Potential attacker
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
+        let eve_key = party(); // Potential attacker
 
         // Alice creates receipt for Bob
-        let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
+        let envelope = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
             .expect("Failed to create receipt");
 
         // Eve (attacker) cannot unseal Bob's envelope
         assert!(
-            envelope.unseal(&eve_key).is_err(),
+            envelope.unseal(&eve_key.ka).is_err(),
             "Eve should not be able to unseal Bob's envelope"
         );
 
         // Eve cannot assign Bob's envelope (not the beneficiary)
         let malicious_assignment = assign_receipt(
-            &envelope,
-            &eve_key, // Eve is not the beneficiary
-            &charlie_key.verifying_key(),
+            &any(&envelope),
+            eve_key.issuer(), // Eve is not the beneficiary
+            charlie_key.beneficiary(),
             Some("Malicious assignment attempt".to_string()),
+            AllowLegacyV2,
         );
         assert!(
             malicious_assignment.is_err(),
@@ -1232,34 +1521,35 @@ mod tests {
 
         // Bob assigns to Charlie
         let legitimate_assignment = assign_receipt(
-            &envelope,
-            &bob_key,
-            &charlie_key.verifying_key(),
+            &any(&envelope),
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
             Some("Legitimate assignment".to_string()),
+            AllowLegacyV2,
         )
         .expect("Legitimate assignment should succeed");
 
         // Eve still cannot unseal Charlie's envelope
         assert!(
-            legitimate_assignment.unseal(&eve_key).is_err(),
+            legitimate_assignment.unseal(&eve_key.ka).is_err(),
             "Eve should not be able to unseal Charlie's envelope"
         );
 
         // Only Charlie can unseal his envelope
         assert!(
-            legitimate_assignment.unseal(&charlie_key).is_ok(),
+            legitimate_assignment.unseal(&charlie_key.ka).is_ok(),
             "Charlie should be able to unseal his envelope"
         );
     }
 
     #[test]
     fn test_signature_forgery_resistance() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let attacker_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let attacker_key = party();
 
         // Create legitimate envelope
-        let envelope = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
+        let envelope = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
             .expect("Failed to create receipt");
 
         // Verify legitimate envelope
@@ -1268,7 +1558,7 @@ mod tests {
         // Attempt to create envelope with attacker's key but claiming to be from Alice
         // This should fail because the signature won't match
         let malicious_envelope =
-            create_receipt(&attacker_key, &bob_key.verifying_key(), 1000, None)
+            create_receipt(attacker_key.issuer(), bob_key.beneficiary(), 1000, None)
                 .expect("Envelope creation should succeed");
 
         // The envelope should verify (it's properly signed by attacker_key)
@@ -1280,11 +1570,11 @@ mod tests {
         // But the issuer should be the attacker, not Alice
         assert_eq!(
             malicious_envelope.issuer().expect("test"),
-            attacker_key.verifying_key()
+            attacker_key.signing.verifying_key()
         );
         assert_ne!(
             malicious_envelope.issuer().expect("test"),
-            alice_key.verifying_key(),
+            alice_key.signing.verifying_key(),
             "Issuer should be attacker, not Alice"
         );
 
@@ -1298,25 +1588,26 @@ mod tests {
 
     #[test]
     fn test_replay_attack_resistance() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
 
         // Create original receipt
-        let envelope1 = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
+        let envelope1 = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
             .expect("Failed to create receipt");
 
         // Bob assigns to Charlie (not used in this test, just verifying it works)
         let _envelope2 = assign_receipt(
-            &envelope1,
-            &bob_key,
-            &charlie_key.verifying_key(),
+            &any(&envelope1),
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
             Some("Assignment to Charlie".to_string()),
+            AllowLegacyV2,
         )
         .expect("Failed to assign to Charlie");
 
         // Create another identical receipt (should have different hash due to timestamp/nonce)
-        let envelope3 = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
+        let envelope3 = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
             .expect("Failed to create second receipt");
 
         // Envelopes should have different hashes (preventing replay)
@@ -1331,8 +1622,12 @@ mod tests {
         assert!(envelope3.verify(), "Second envelope should verify");
 
         // But they represent different transactions
-        let payload1 = envelope1.unseal(&bob_key).expect("Failed to unseal first");
-        let payload3 = envelope3.unseal(&bob_key).expect("Failed to unseal second");
+        let payload1 = envelope1
+            .unseal(&bob_key.ka)
+            .expect("Failed to unseal first");
+        let payload3 = envelope3
+            .unseal(&bob_key.ka)
+            .expect("Failed to unseal second");
         let receipt1: OwnershipReceipt =
             serde_json::from_slice(&payload1).expect("Failed to deserialize first");
         let receipt3: OwnershipReceipt =
@@ -1347,27 +1642,33 @@ mod tests {
 
     #[test]
     fn test_amount_tampering_resistance() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
 
         let original_amount = 1000u64;
 
         // Create receipt
-        let envelope1 = create_receipt(&alice_key, &bob_key.verifying_key(), original_amount, None)
-            .expect("Failed to create receipt");
+        let envelope1 = create_receipt(
+            alice_key.issuer(),
+            bob_key.beneficiary(),
+            original_amount,
+            None,
+        )
+        .expect("Failed to create receipt");
 
         // Bob assigns to Charlie
         let envelope2 = assign_receipt(
-            &envelope1,
-            &bob_key,
-            &charlie_key.verifying_key(),
+            &any(&envelope1),
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
             Some("Assignment".to_string()),
+            AllowLegacyV2,
         )
         .expect("Failed to assign");
 
         // Verify amount is preserved
-        let payload2 = envelope2.unseal(&charlie_key).expect("Failed to unseal");
+        let payload2 = envelope2.unseal(&charlie_key.ka).expect("Failed to unseal");
         let receipt2: OwnershipReceipt =
             serde_json::from_slice(&payload2).expect("Failed to deserialize");
         assert_eq!(
@@ -1378,8 +1679,8 @@ mod tests {
         // Simulate tampering by trying to create a receipt with a different amount
         // but using the same envelope structure (this should fail due to signature mismatch)
         let tampered_receipt = OwnershipReceipt::new_assignment(
-            &bob_key,
-            &charlie_key.verifying_key(),
+            &bob_key.signing,
+            &charlie_key.signing.verifying_key(),
             original_amount * 2, // Double the amount
             envelope1.hash().unwrap(),
             Some("Tampered assignment".to_string()),
@@ -1394,9 +1695,12 @@ mod tests {
         // But when we try to create an envelope with it, the signature won't match the original chain
         let tampered_payload =
             serde_json::to_vec(&tampered_receipt).expect("Failed to serialize tampered receipt");
-        let tampered_envelope =
-            Envelope::seal(&tampered_payload, &bob_key, &charlie_key.verifying_key())
-                .expect("Failed to create tampered envelope");
+        let tampered_envelope = Envelope::seal(
+            &tampered_payload,
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
+        )
+        .expect("Failed to create tampered envelope");
 
         // The tampered envelope should verify (it's properly signed)
         assert!(
@@ -1413,7 +1717,7 @@ mod tests {
 
         // And the amounts should be different
         let tampered_payload_unsealed = tampered_envelope
-            .unseal(&charlie_key)
+            .unseal(&charlie_key.ka)
             .expect("Failed to unseal tampered");
         let tampered_receipt_unsealed: OwnershipReceipt =
             serde_json::from_slice(&tampered_payload_unsealed)
@@ -1431,51 +1735,75 @@ mod tests {
 
     #[test]
     fn test_chain_integrity_validation() {
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
-        let charlie_key = SigningKey::generate(&mut os_rng());
-        let dave_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
+        let charlie_key = party();
+        let dave_key = party();
 
         // Create legitimate chain
-        let envelope1 = create_receipt(&alice_key, &bob_key.verifying_key(), 1000, None)
+        let envelope1 = create_receipt(alice_key.issuer(), bob_key.beneficiary(), 1000, None)
             .expect("Failed to create receipt");
 
-        let envelope2 = assign_receipt(&envelope1, &bob_key, &charlie_key.verifying_key(), None)
-            .expect("Failed to assign to Charlie");
+        let envelope2 = assign_receipt(
+            &any(&envelope1),
+            bob_key.issuer(),
+            charlie_key.beneficiary(),
+            None,
+            AllowLegacyV2,
+        )
+        .expect("Failed to assign to Charlie");
 
-        let envelope3 = assign_receipt(&envelope2, &charlie_key, &dave_key.verifying_key(), None)
-            .expect("Failed to assign to Dave");
+        let envelope3 = assign_receipt(
+            &any(&envelope2),
+            charlie_key.issuer(),
+            dave_key.beneficiary(),
+            None,
+            AllowLegacyV2,
+        )
+        .expect("Failed to assign to Dave");
 
         // Legitimate chain should verify
-        let legitimate_chain = vec![envelope1.clone(), envelope2.clone(), envelope3.clone()];
+        let legitimate_chain = vec![
+            any(&envelope1.clone()),
+            any(&envelope2.clone()),
+            any(&envelope3.clone()),
+        ];
         assert!(
             signature_continuity_screen(&legitimate_chain),
             "Legitimate chain should verify"
         );
 
         // Test broken chain (missing middle envelope)
-        let broken_chain = vec![envelope1.clone(), envelope3.clone()];
+        let broken_chain = vec![any(&envelope1.clone()), any(&envelope3.clone())];
         assert!(
             !signature_continuity_screen(&broken_chain),
             "Broken chain should not verify"
         );
 
         // Test out-of-order chain
-        let out_of_order_chain = vec![envelope2.clone(), envelope1.clone(), envelope3.clone()];
+        let out_of_order_chain = vec![
+            any(&envelope2.clone()),
+            any(&envelope1.clone()),
+            any(&envelope3.clone()),
+        ];
         assert!(
             !signature_continuity_screen(&out_of_order_chain),
             "Out-of-order chain should not verify"
         );
 
         // Test chain with duplicate envelope
-        let duplicate_chain = vec![envelope1.clone(), envelope2.clone(), envelope2.clone()];
+        let duplicate_chain = vec![
+            any(&envelope1.clone()),
+            any(&envelope2.clone()),
+            any(&envelope2.clone()),
+        ];
         assert!(
             !signature_continuity_screen(&duplicate_chain),
             "Chain with duplicates should not verify"
         );
 
         // Test single envelope (should verify as valid chain of length 1)
-        let single_chain = vec![envelope1.clone()];
+        let single_chain = vec![any(&envelope1.clone())];
         assert!(
             signature_continuity_screen(&single_chain),
             "Single envelope should verify as valid chain"
@@ -1485,23 +1813,23 @@ mod tests {
     #[test]
     fn test_key_derivation_determinism() {
         // Test that the same keys always produce the same encryption/decryption
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
 
         let _test_data = b"Test data for determinism check";
 
         // Create multiple envelopes with the same keys and data
         let envelope1 = create_receipt(
-            &alice_key,
-            &bob_key.verifying_key(),
+            alice_key.issuer(),
+            bob_key.beneficiary(),
             1000,
             Some("Test".to_string()),
         )
         .expect("Failed to create first envelope");
 
         let envelope2 = create_receipt(
-            &alice_key,
-            &bob_key.verifying_key(),
+            alice_key.issuer(),
+            bob_key.beneficiary(),
             1000,
             Some("Test".to_string()),
         )
@@ -1516,10 +1844,10 @@ mod tests {
 
         // But both should be unsealed by the same key
         let payload1 = envelope1
-            .unseal(&bob_key)
+            .unseal(&bob_key.ka)
             .expect("Failed to unseal first envelope");
         let payload2 = envelope2
-            .unseal(&bob_key)
+            .unseal(&bob_key.ka)
             .expect("Failed to unseal second envelope");
 
         // The payloads should be identical (same receipt data)
@@ -1549,15 +1877,15 @@ mod tests {
     #[test]
     fn test_envelope_size_and_performance() {
         // Test with various payload sizes to ensure consistent behavior
-        let alice_key = SigningKey::generate(&mut os_rng());
-        let bob_key = SigningKey::generate(&mut os_rng());
+        let alice_key = party();
+        let bob_key = party();
 
         let test_amounts = vec![1, 100, 10000, 1000000, u64::MAX];
 
         for amount in test_amounts {
             let envelope = create_receipt(
-                &alice_key,
-                &bob_key.verifying_key(),
+                alice_key.issuer(),
+                bob_key.beneficiary(),
                 amount,
                 Some(format!("Test amount: {}", amount)),
             )
@@ -1572,7 +1900,7 @@ mod tests {
 
             // Unseal and verify amount
             let payload = envelope
-                .unseal(&bob_key)
+                .unseal(&bob_key.ka)
                 .unwrap_or_else(|_| panic!("Failed to unseal envelope for amount {}", amount));
             let receipt: OwnershipReceipt = serde_json::from_slice(&payload)
                 .unwrap_or_else(|_| panic!("Failed to deserialize receipt for amount {}", amount));

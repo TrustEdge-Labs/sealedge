@@ -172,6 +172,21 @@ header_sig = Ed25519_sign( issuer.signing,
   try-both is explicitly rejected: it can succeed on the wrong struct and
   never try the other one.
 
+### Known residual: ciphertext not in the preimage (documented, accepted)
+
+Preimage row 13 binds each chunk's **manifest** hash (`blake3(SignedManifest.manifest)`,
+the bytes the per-chunk signature covers) — not the ciphertext. Two same-size
+chunks sealed in the same second have identical manifests, so a ciphertext
+swapped between same-issuer envelopes is invisible to the public `verify()`.
+This is corruption-only, never forgery: each envelope derives its key from its
+own random `hkdf_salt`, so the spliced ciphertext always fails the
+beneficiary's AEAD gate at unseal. The public attestation therefore asserts
+issuer authenticity of the header and chunk manifests; content authenticity
+remains the key-holder's AEAD check (same split as v2, now with the header
+itself authenticated). Binding ciphertexts into the preimage would change the
+frozen layout and is future work if the public attestation ever needs to stand
+without a key holder.
+
 ### Known residual: the (id, ka) bundle assertion (documented, accepted)
 
 `BeneficiaryKeys.id` and `.ka` are one beneficiary's pair, taken from their

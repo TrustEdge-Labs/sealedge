@@ -65,8 +65,12 @@
 //! let archive_path = "clip-12345.seal";
 //! validate_archive(archive_path)?;
 //!
-//! // Write an archive
-//! let envelope = Envelope::seal(data, &sender_key, &recipient_key)?;
+//! // Write an archive (v3 seal takes key bundles — see `envelope` module)
+//! let envelope = Envelope::seal(
+//!     data,
+//!     IssuerKeys { signing: &sender_signing, ka: &sender_ka },
+//!     BeneficiaryKeys { id: &recipient_id, ka: &recipient_ka },
+//! )?;
 //! write_archive("output.trst", &envelope)?;
 //! ```
 //!
