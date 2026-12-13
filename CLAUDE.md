@@ -81,7 +81,7 @@ Sealedge is a Cargo workspace with 9 crates under `crates/` (plus `examples/cam.
 |--------|---------|
 | `backends/` | Universal Backend system - pluggable crypto ops (Software HSM, Keyring, YubiKey) |
 | `transport/` | Network transport abstraction (TCP with framing, QUIC with TLS) |
-| `envelope.rs` | **Core envelope format** - Ed25519 signed, AES-256-GCM encrypted chunks (used by receipts, attestation) |
+| `envelope.rs` | **Core envelope format (v3)** - Ed25519 signed chunks + authenticated header (`header_sig` over a frozen preimage), AES-256-GCM under an X25519 key-agreement key (signing/DH separation); `envelope_legacy.rs` holds the frozen read-only v2 reader, reachable only via the `AllowLegacyV2` policy |
 | `crypto.rs` | XChaCha20-Poly1305 encryption, Ed25519 signing |
 | `chain.rs` | BLAKE3-based continuity chain with genesis seed |
 | `archive.rs` | .seal archive read/write and validation |
