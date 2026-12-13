@@ -10,6 +10,7 @@
 
 pub mod engine;
 pub mod jwks;
+pub mod jws_verify;
 pub mod signing;
 pub mod types;
 pub mod validation;

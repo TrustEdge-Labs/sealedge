@@ -28,21 +28,31 @@
 //! ## Quick Start
 //!
 //! ```rust
-//! use sealedge_core::Envelope;
+//! use sealedge_core::{BeneficiaryKeys, Envelope, IssuerKeys};
 //! use ed25519_dalek::SigningKey;
 //! use sealedge_core::os_rng;
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! // Generate key pairs
-//! let sender_key = SigningKey::generate(&mut os_rng());
-//! let recipient_key = SigningKey::generate(&mut os_rng());
+//! // Generate key bundles: an Ed25519 signing key for identity/signatures
+//! // plus an independent X25519 key-agreement key (v3 key separation).
+//! let sender_signing = SigningKey::generate(&mut os_rng());
+//! let sender_ka = x25519_dalek::StaticSecret::random_from_rng(&mut os_rng());
+//! let recipient_signing = SigningKey::generate(&mut os_rng());
+//! let recipient_ka = x25519_dalek::StaticSecret::random_from_rng(&mut os_rng());
 //!
 //! // Encrypt data
 //! let data = b"Secret message";
-//! let envelope = Envelope::seal(data, &sender_key, &recipient_key.verifying_key())?;
+//! let envelope = Envelope::seal(
+//!     data,
+//!     IssuerKeys { signing: &sender_signing, ka: &sender_ka },
+//!     BeneficiaryKeys {
+//!         id: &recipient_signing.verifying_key(),
+//!         ka: &x25519_dalek::PublicKey::from(&recipient_ka),
+//!     },
+//! )?;
 //!
-//! // Decrypt data
-//! let decrypted = envelope.unseal(&recipient_key)?;
+//! // Decrypt data with the beneficiary's key-agreement secret
+//! let decrypted = envelope.unseal(&recipient_ka)?;
 //! assert_eq!(decrypted, data);
 //! # Ok(())
 //! # }
@@ -100,6 +110,7 @@ pub mod chain;
 pub mod chronicle;
 pub mod crypto;
 pub mod envelope;
+pub mod envelope_legacy;
 pub mod error;
 pub mod format;
 pub mod hybrid;
@@ -172,9 +183,14 @@ pub use crypto::{
 };
 pub use secret::Secret;
 pub use secure_file::write_secure;
-// Ed25519 types re-exported for downstream crates (JWKS, key management)
-pub use ed25519_dalek::{SigningKey, VerifyingKey};
-pub use envelope::{Envelope, EnvelopeMetadata};
+// Ed25519 types re-exported for downstream crates (JWKS, key management, JWS
+// verification)
+pub use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+pub use envelope::{
+    AllowLegacyV2, AnyEnvelope, BeneficiaryKey, BeneficiaryKeys, Envelope, EnvelopeMetadata,
+    IssuerKeys,
+};
+pub use envelope_legacy::LegacyEnvelopeV2;
 pub use error::ManifestError; // ManifestError is re-exported from error.rs (which aliases ManifestFormatError)
 pub use error::{BackendError, TransportError, TrustEdgeError};
 pub use format::*;

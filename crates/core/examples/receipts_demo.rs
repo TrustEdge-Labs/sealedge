@@ -10,32 +10,72 @@
 //!
 //! This demo shows how the "Contract Writer" (receipts) and "Security Guard" (envelope)
 //! work together to create a secure, verifiable chain of ownership.
+//!
+//! Envelope v3: every party holds an Ed25519 signing key (identity) plus an
+//! independent X25519 key-agreement key — signatures and confidentiality ride
+//! on separate keys.
 
 use anyhow::Result;
 use ed25519_dalek::SigningKey;
 use sealedge_core::os_rng;
-use sealedge_core::{assign_receipt, create_receipt, signature_continuity_screen};
+use sealedge_core::{
+    assign_receipt, create_receipt, signature_continuity_screen, AllowLegacyV2, AnyEnvelope,
+    BeneficiaryKeys, IssuerKeys,
+};
+
+/// A demo party: Ed25519 signing key + independent X25519 key-agreement key.
+struct Party {
+    signing: SigningKey,
+    ka: x25519_dalek::StaticSecret,
+    vk: ed25519_dalek::VerifyingKey,
+    ka_public: x25519_dalek::PublicKey,
+}
+
+impl Party {
+    fn new() -> Self {
+        let signing = SigningKey::generate(&mut os_rng());
+        let ka = x25519_dalek::StaticSecret::random_from_rng(&mut os_rng());
+        let ka_public = x25519_dalek::PublicKey::from(&ka);
+        Self {
+            vk: signing.verifying_key(),
+            signing,
+            ka,
+            ka_public,
+        }
+    }
+
+    fn issuer(&self) -> IssuerKeys<'_> {
+        IssuerKeys {
+            signing: &self.signing,
+            ka: &self.ka,
+        }
+    }
+
+    fn beneficiary(&self) -> BeneficiaryKeys<'_> {
+        BeneficiaryKeys {
+            id: &self.vk,
+            ka: &self.ka_public,
+        }
+    }
+}
 
 fn main() -> Result<()> {
     println!("🏢 Sealedge Receipt Demo: The Office Analogy in Action\n");
 
-    // Create our characters (signing keys)
+    // Create our characters (key bundles)
     println!("👥 Setting up our office characters...");
-    let alice_key = SigningKey::generate(&mut os_rng());
-    let bob_key = SigningKey::generate(&mut os_rng());
-    let charlie_key = SigningKey::generate(&mut os_rng());
+    let alice = Party::new();
+    let bob = Party::new();
+    let charlie = Party::new();
 
-    println!(
-        "   Alice (Issuer): {}",
-        hex::encode(alice_key.verifying_key().to_bytes())
-    );
+    println!("   Alice (Issuer): {}", hex::encode(alice.vk.to_bytes()));
     println!(
         "   Bob (First Beneficiary): {}",
-        hex::encode(bob_key.verifying_key().to_bytes())
+        hex::encode(bob.vk.to_bytes())
     );
     println!(
         "   Charlie (Final Beneficiary): {}",
-        hex::encode(charlie_key.verifying_key().to_bytes())
+        hex::encode(charlie.vk.to_bytes())
     );
     println!();
 
@@ -43,11 +83,11 @@ fn main() -> Result<()> {
     println!("● Step 1: Alice (Contract Writer) creates an original receipt");
     println!("   - Business Logic: Alice owes Bob 1000 units for consulting services");
     println!("   - Contract Writer creates the Receipt (business logic)");
-    println!("   - Security Guard puts it in a secure Envelope");
+    println!("   - Security Guard puts it in a secure Envelope (v3: authenticated header)");
 
     let original_envelope = create_receipt(
-        &alice_key,
-        &bob_key.verifying_key(),
+        alice.issuer(),
+        bob.beneficiary(),
         1000,
         Some("Payment for Q4 consulting services".to_string()),
     )?;
@@ -68,9 +108,9 @@ fn main() -> Result<()> {
         "   Envelope verification: {}",
         if is_valid { "✔ VALID" } else { "✖ INVALID" }
     );
-    println!("   - Signature check: ✔ Passed");
+    println!("   - Chunk signature check: ✔ Passed");
+    println!("   - Header signature (beneficiary, metadata, chunk set): ✔ Passed");
     println!("   - Tamper detection: ✔ Passed");
-    println!("   - Chain integrity: ✔ Passed");
     println!();
 
     // Step 3: Bob assigns the receipt to Charlie
@@ -81,10 +121,11 @@ fn main() -> Result<()> {
     println!("   - Security Guard seals it in a new envelope, signed by Bob");
 
     let assignment_envelope = assign_receipt(
-        &original_envelope,
-        &bob_key,
-        &charlie_key.verifying_key(),
+        &AnyEnvelope::V3(original_envelope.clone()),
+        bob.issuer(),
+        charlie.beneficiary(),
         Some("Transfer to Charlie for outstanding debt".to_string()),
+        AllowLegacyV2,
     )?;
 
     println!("   ✔ Assignment created and secured in new envelope");
@@ -115,7 +156,10 @@ fn main() -> Result<()> {
 
     // Step 5: Verify the entire chain
     println!("🔗 Step 5: Verify the complete ownership chain");
-    let chain = vec![original_envelope.clone(), assignment_envelope.clone()];
+    let chain = vec![
+        AnyEnvelope::V3(original_envelope.clone()),
+        AnyEnvelope::V3(assignment_envelope.clone()),
+    ];
     // NOTE: this checks envelope signatures + issuer/beneficiary continuity only —
     // not receipt-chain integrity (see signature_continuity_screen docs).
     let chain_valid = signature_continuity_screen(&chain);
@@ -147,6 +191,7 @@ fn main() -> Result<()> {
     println!("   ● Security Guard (sealedge-core Envelope):");
     println!("      - Provides cryptographic security (encryption, signing, hashing)");
     println!("      - Ensures tamper-proof containers for any payload");
+    println!("      - Authenticates envelope headers (v3: beneficiary + metadata + chunk set)");
     println!("      - Handles nonces, chunks, manifests, and network protocols");
     println!("      - Never knows or cares about business logic");
     println!();
