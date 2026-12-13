@@ -14,10 +14,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **Note — Pre-v6.0 entries:** Entries below v6.0 describe the project under its former name, **trustedge**. Artifact names, binary names, extensions, and env-var prefixes in those entries refer to what shipped at the time. See `MIGRATION.md` §"v6.0" for the rename map. Entries from v6.0 onward use the current brand, **sealedge**.
 
-## [Unreleased]
+## [7.0.0] - 2026-12-13
 
-### Security
+Major: the receipts envelope format moves v2 → v3 (breaking), the seal CLI requires
+signer pinning on unwrap, and the SvelteKit dashboard is retired. Driven by the
+full-repo security review (cyberscan #1–#2) remediated in three batches, each
+second-reviewed by an independent reviewer, plus the crypto dependency-generation
+migrations that cleared every RUSTSEC advisory on our direct lines.
 
+### Security — Envelope v3: authenticated header + signing/DH key separation
+
+- **Envelope v3 (breaking format).** The v2 envelope left every envelope-level
+  field — most importantly the beneficiary — unsigned, so anyone could rewrite
+  the beneficiary of a sealed receipt and the public verifier could not tell.
+  v3 adds `header_sig`: an Ed25519 signature over a frozen 13-row little-endian
+  preimage binding the version, verifying key, sender key-agreement key,
+  beneficiary identity **and** key-agreement key, HKDF salt, metadata, and the
+  ordered chunk-manifest hashes. A public verifier now detects any post-seal
+  rewrite of envelope-level fields. Confidentiality moves to an independent
+  X25519 key-agreement key (native ECDH, low-order rejection, HKDF domain
+  separation); the Ed25519 key signs only — no envelope-layer path converts
+  Ed25519 material to X25519. A deterministic golden vector pins the preimage
+  layout (216 bytes, blake3 `dee5f8ba…91f4c`). Design:
+  `docs/designs/envelope-v3-authenticated-metadata.md` (two review rounds).
+  (#80, cyberscan #1 P1b)
+- **Legacy v2 envelopes are policy-gated (breaking).** The frozen read-only
+  `LegacyEnvelopeV2` reader preserves the historical derivation verbatim, but
+  its `verify`/`unseal` are crate-private: reading a v2 envelope is reachable
+  only through the explicit `AllowLegacyV2` policy token
+  (`AnyEnvelope::verify_allowing_legacy` / `unseal_allowing_legacy`, receipts).
+  Public screens never touch legacy — `signature_continuity_screen` returns
+  false on any v2 hop. Version dispatch keys on the version byte (bincode) /
+  `version` field (JSON); no serde defaults on new fields; no try-both. (#80)
+- **Receipts API takes key bundles (breaking).** `create_receipt`,
+  `assign_receipt`, `extract_receipt`, and `verify_receipt_chain_with_keys` now
+  take `IssuerKeys`/`BeneficiaryKeys` bundles (Ed25519 signing + X25519
+  key-agreement, mirroring SEALEDGE-KEY-V2) and per-hop `BeneficiaryKey`s;
+  mixed v2→v3 chains verify under the policy. (#80)
+- **Fail-closed JWS verifier (platform).** Closes the L2 residuals: the issuer
+  claim is pinned to a shared `SERVICE_ISS` constant (a foreign issuer is
+  rejected even under a valid signature), `alg` must match `EdDSA` exactly (no
+  algorithm confusion), a `crit` header is rejected outright (the platform
+  defines no critical extensions), and a duplicate `kid` in a JWKS fails closed
+  as ambiguous rather than picking one. (#80; strictness groundwork in #72)
+- **Seeded-wrap nonce-reuse eliminated cryptographically.** `--seed` previously
+  derived the CEK and HPKE ephemerals from the bare seed, so two different
+  inputs wrapped with the same seed shared a keystream (two-time pad) and
+  identical HPKE ephemerals. Key material now derives from
+  `BLAKE3(seed ‖ chunk_size ‖ content digest)`; seeded wraps hash the input,
+  rewind, wrap, and re-verify the in-loop digest (raced wraps bail). Identical
+  input + seed still reproduces byte-identical archives (golden vectors
+  unchanged). Non-seekable inputs are refused; `--sign-only` skips the pass.
+  (#72 H1)
+- **`seal unwrap` requires the signer pin (breaking).** The signature check
+  against the manifest's own embedded key proves only internal consistency;
+  unwrap now refuses to run without `--device-pub` pinning the expected signer
+  (`--allow-unpinned` escape hatch warns loudly). (#72 M1)
+- **`/v1/witness` rate limiting + unregistered-key quota.** The witness endpoint
+  gets its own limiter bucket (`WITNESS_RATE_LIMIT_RPS`, default 5, separate
+  from the verify bucket), and unregistered keys get a bounded trial
+  (`WITNESS_UNREGISTERED_QUOTA`, default 100 rows per key) enforced race-proof
+  via `pg_advisory_xact_lock` in `witness_insert_capped` — the count-then-insert
+  pair was racy at READ COMMITTED. Idempotent replays stay available at quota;
+  registered devices are exempt. (#75 H2a/H2b)
+- **`ChronicleState` is HMAC-authenticated.** The local chronicle head pointer
+  was plain JSON a key-less attacker could roll back. State is now
+  HMAC-SHA256 authenticated with a key HKDF-derived from the device's Ed25519
+  secret (domain `sealedge/chronicle-state-mac/v1`); `load` fails closed on a
+  missing MAC, unknown algorithm, or tag mismatch. Binds integrity, not
+  freshness — the platform witness ledger remains the backstop. (#75 M4)
+- **Canonical float handling fails closed.** A canonical round-trip property
+  test (200 seeds, hostile strings, full-range u64, f64 edge cases) found a real
+  drift: serde_json parses Rust `Display` output of extreme floats one digit
+  short, so a value like `4.22e201` could silently drift between signer and
+  verifier. Rather than rewriting the float byte form (which would invalidate
+  every existing archive signature), the canonicalizer now validates each float
+  as it writes it and refuses values that would not round-trip — fail-closed at
+  wrap **and** verify. All ordinary values keep their existing bytes. (#75 L3)
+- **CLI/platform hardening sweep.** Attestation receipt digest hard-fails (500)
+  on canonicalization error instead of hashing empty bytes; witness-JWS
+  strictness in the CLI (alg/kid/JWK shape/typ/witness-body checks); non-finite
+  float args rejected before any output exists; plaintext-HTTP and
+  https→http-downgrade warnings on `--post`/`--witness-jwks`. (#72 L1/L2/L4/L6)
 - **Zeroization sweep completion.** The YubiKey signing path no longer keeps a
   plaintext copy of the PIN — `YubiKeySigningKeyPair` holds it as
   `Zeroizing<String>` (the config already held it as `Secret<String>`). The seal
@@ -42,12 +120,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `KeyringBackend` derive (`keyring.rs`, now via the shared validator). All paths
   share the single canonical `PBKDF2_MAX_ITERATIONS` in `backends::universal`
   (`keywrap.rs` no longer defines its own copy). (cyberscan #2 follow-up)
-- **Reject unknown envelope versions (fail-closed).** `Envelope::verify` now returns
-  `false` and `Envelope::unseal` errors for any `version != 2`, instead of processing
-  a deserialized envelope under v2 assumptions regardless of its version tag. This
-  closes the serde_json silent-accept path (unknown fields are ignored by JSON) and
-  is the forward-compatibility gate a future v3 depends on — shipped ahead of v3 per
-  `docs/designs/envelope-v3-authenticated-metadata.md`.
+- **Reject unknown envelope versions (fail-closed).** `Envelope::verify` returns
+  `false` and `Envelope::unseal` errors for any version the reader does not
+  implement, instead of processing a deserialized envelope under current-format
+  assumptions regardless of its version tag. This closes the serde_json
+  silent-accept path and is the forward-compatibility gate v3 depends on.
+  (cyberscan #1; shipped ahead of v3)
 
 ### Added
 
@@ -56,22 +134,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks the invariants a public verifier cannot — hash links
   (`prev_envelope_hash == prev.hash()`), a genuine origin, issuer→beneficiary
   transfer, amount continuity, and that each receipt's declared parties match the
-  envelope. This closes the malleable-`beneficiary_key_bytes` gap for keyed
-  verifiers. Public verification of envelope-level metadata is a v2→v3 format change
-  tracked in `docs/designs/envelope-v3-authenticated-metadata.md`. (cyberscan #1, P1)
+  envelope. The envelope-beneficiary binding it could only check with keys is now
+  additionally enforced publicly by the v3 `header_sig` (shipped above).
+  (cyberscan #1, P1)
+- **Static receipts viewer.** `GET /receipts` now serves a self-contained static
+  page (the `/verify` page pattern: no framework, no build step, embedded via
+  `include_str!`): looks up a receipt by ID with a memory-only Bearer token,
+  renders the real `ReceiptResponse` shape, textContent-only DOM writes, download
+  and copy-JWS buttons. (#78)
 
 ### Changed
 
-- **`verify_receipt_chain` → `verify_signature_chain` (breaking).** The name
-  overpromised: the function verifies per-envelope signatures and issuer→
-  beneficiary continuity, **not** receipt-chain integrity — it does not check the
-  `prev_envelope_hash` links (needs the beneficiary's decryption key), amounts,
-  origin-ness, or the authenticity of the beneficiary (which is cleartext,
-  unsigned, and not in the AEAD AAD, making the continuity check malleable). Renamed
-  to reflect what it actually does, and the rustdoc + module now spell out exactly
-  what is *not* verified. The receipts module is marked unstable/pre-P0. Keyed full
-  verification (`verify_receipt_chain_with_keys`) and binding the beneficiary into
-  the signed/AAD metadata (v2→v3 format) are planned follow-ups. (cyberscan #1)
+- **`verify_receipt_chain` → `signature_continuity_screen` (breaking, renamed
+  twice as the review sharpened).** The original name overpromised: the function
+  verifies per-envelope signatures and issuer→beneficiary continuity, **not**
+  receipt-chain integrity — no hash links, amounts, origin-ness, or beneficiary
+  authenticity (the v2 beneficiary was cleartext and unsigned, making the
+  continuity check malleable). First renamed `verify_signature_chain`, then to
+  the final `signature_continuity_screen`; the rustdoc spells out exactly what
+  is *not* verified. The keyed verifier and the v3 format binding shipped in
+  this same release. (cyberscan #1)
+- **SvelteKit dashboard retired (breaking for deployments).** The 812-line
+  SvelteKit stack's only live page never worked in a real deployment (it
+  fetched an org-scoped endpoint without a Bearer token — always 401) and its
+  types didn't match the actual API. Replaced by the static receipts viewer
+  above. Deleted: the dashboard app, `Dockerfile.dashboard`, the nginx stack
+  (compose service, configs, entrypoint), `generate-types.sh`, the CI Node
+  toolchain and bundle guard, and the npm Dependabot ecosystem — the repo now
+  has zero JavaScript/TypeScript dependencies. (#78)
+- **`CLAUDE.md` → `AGENTS.md`.** Agent instructions follow the AGENTS.md
+  convention; Claude/Anthropic-specific framing removed. `.claude/` local
+  state is untracked and gitignored.
+- **Crypto dependency generation migrations.** ed25519-dalek 3 / x25519-dalek 3 /
+  hpke 0.15 (clears RUSTSEC-2026-0620 from our direct line) and the RustCrypto
+  0.14 generation — p256 0.14, rsa 0.10, aead 0.6, aes-gcm 0.11, sha2 0.11,
+  hkdf/hmac/pbkdf2 0.13 (clears RUSTSEC-2026-0387 from our line; the remaining
+  crypto-bigint 0.4.9 hit lives only inside the feature-gated yubikey crate's
+  upstream chain, documented in `.cargo/audit.toml`). The rand_core 0.6 bridge
+  was retired; `sealedge_core::os_rng()` (getrandom 0.4) backs every RNG site
+  and panics on entropy failure by design. Seeded archives reproduce
+  byte-identically across the migration. (#76, #77)
+
+### Removed
+
+- **Dead `utoipa-swagger-ui` dependency.** Declared but never imported; removing
+  it dropped the zip 0.6 chain entirely (Dependabot critical/medium on zip
+  auto-closed) — the repo now has no zip in any lockfile graph. utoipa 4 stays
+  for the OpenAPI derives. (#78)
+- **Stale `improvement-plan.md`.** A trustedge-era third-party critique whose
+  claims (manual ASN.1 in the YubiKey path, untested features, misleading docs)
+  were long since remediated or contradicted by the shipped state; kept as a
+  TODO, it was pure rot.
+
+### Dependencies & CI
+
+- `cargo audit` gate fails on vulnerabilities only (unmaintained-crate warnings
+  are recorded in `.cargo/audit.toml` instead of blocking); Dependabot tamed to
+  weekly grouped updates with ignore-majors; full `cargo update` audit sweep
+  (sqlx features trimmed); rustls RUSTSEC-2026-0285 fix; GitHub Actions
+  checkout/rust-cache SHA-pinned bumps. (#73, #79 and pre-batch chores)
 
 ## [6.2.0] - 2026-09-02
 
@@ -691,7 +812,8 @@ All functionality remains available through `trustedge-core` with identical APIs
 
 ---
 
-[Unreleased]: https://github.com/TrustEdge-Labs/sealedge/compare/v6.2.0...HEAD
+[Unreleased]: https://github.com/TrustEdge-Labs/sealedge/compare/v7.0.0...HEAD
+[7.0.0]: https://github.com/TrustEdge-Labs/sealedge/compare/v6.2.0...v7.0.0
 [6.2.0]: https://github.com/TrustEdge-Labs/sealedge/compare/v6.1.0...v6.2.0
 [6.1.0]: https://github.com/TrustEdge-Labs/sealedge/compare/v6.0.0...v6.1.0
 [6.0.0]: https://github.com/TrustEdge-Labs/sealedge/compare/v4.0...v6.0.0

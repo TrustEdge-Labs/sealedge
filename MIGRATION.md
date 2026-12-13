@@ -7,7 +7,77 @@ GitHub: https://github.com/TrustEdge-Labs/sealedge
 
 # Sealedge Migration Guide
 
-This guide documents breaking changes for users upgrading across major versions of Sealedge (formerly trustedge). Migration sections are listed newest-first. The v6.0 section below covers the trustedge → sealedge rebrand.
+This guide documents breaking changes for users upgrading across major versions of Sealedge (formerly trustedge). Migration sections are listed newest-first. The v7.0 section below covers the envelope v3 format; the v6.0 section covers the trustedge → sealedge rebrand.
+
+## v7.0: envelope v3, required signer pin, dashboard retirement
+
+v7.0 hardens the receipts envelope format (v2 → v3), makes signer pinning mandatory
+on unwrap, and removes the SvelteKit dashboard. The `.seal` **archive** wire format
+(`trst_version` 0.2.0) is **unchanged** — existing archives, chronicles, and
+attestations verify exactly as before.
+
+### Receipts envelopes: v2 → v3 (breaking)
+
+New receipts envelopes are v3: an Ed25519 `header_sig` over a frozen preimage
+authenticates the beneficiary identity **and** key-agreement key, the sender
+key-agreement key, the HKDF salt, the metadata, and the ordered chunk-manifest
+hashes. Confidentiality now rides on an independent X25519 key-agreement key;
+the Ed25519 signing key signs only.
+
+- **Reading old v2 receipt envelopes (code consumers):** v2 envelopes are
+  readable only through the explicit `AllowLegacyV2` policy token —
+  `AnyEnvelope::from_bincode`/`from_json` dispatch on the version, then
+  `verify_allowing_legacy` / `unseal_allowing_legacy` / the receipts functions
+  with the policy. The public `verify()` and `signature_continuity_screen()`
+  reject v2 outright. There is no silent legacy path.
+- **API shape:** `create_receipt` / `assign_receipt` / `extract_receipt` /
+  `verify_receipt_chain_with_keys` take `IssuerKeys` / `BeneficiaryKeys`
+  bundles (Ed25519 signing + X25519 key-agreement, the SEALEDGE-KEY-V2 `.pub`
+  lines) and per-hop `BeneficiaryKey::{Legacy, Ka}`. `verify_receipt_chain` is
+  now `signature_continuity_screen`.
+- **Existing v2 envelopes on disk stay verifiable** via the policy path; they
+  are never silently upgraded. Re-issue receipts to migrate them to v3.
+
+### `seal unwrap` requires the signer pin (breaking CLI)
+
+`seal unwrap` now refuses to run without `--device-pub` (the signer's
+`ed25519:` line). The old flow proved only internal consistency (the manifest's
+own embedded key). Escape hatch: `--allow-unpinned` (warns loudly).
+
+### Seeded wraps are content-bound (behavior change)
+
+`--seed` now derives key material from `BLAKE3(seed ‖ chunk_size ‖ content
+digest)`. Identical input + seed still reproduces byte-identical archives;
+**different content with the same seed no longer shares a keystream** (the old
+two-time-pad footgun). Non-seekable inputs are refused for seeded wraps.
+
+### Chronicle state files are MAC-authenticated (local state)
+
+`device.chronicle` state files now carry an HMAC-SHA256 `state_mac` keyed from
+the device's Ed25519 secret. **Pre-v7.0 state files fail closed** (missing MAC)
+— re-run `seal witness` (or any chronicle-advancing command) under the new
+build to regenerate the state file with its MAC. Archives themselves are
+unaffected.
+
+### Platform: witness controls + dashboard removal
+
+- New env vars (both have safe defaults, no action required):
+  `WITNESS_RATE_LIMIT_RPS` (default 5) and `WITNESS_UNREGISTERED_QUOTA`
+  (default 100 rows per unregistered key).
+- The SvelteKit dashboard is **deleted**. Deployments running the
+  `dashboard` compose service / nginx stack should remove it; the platform now
+  serves a static receipts viewer at `GET /receipts` (enter receipt ID +
+  memory-only Bearer token). No Node toolchain is needed anywhere.
+- Library consumers: the crypto stack moved to ed25519-dalek 3 /
+  x25519-dalek 3 / hpke 0.15 and the RustCrypto 0.14 generation
+  (p256 0.14, rsa 0.10, aead 0.6, aes-gcm 0.11, sha2 0.11, hkdf/hmac/pbkdf2
+  0.13). RNG sites take `sealedge_core::os_rng()`; entropy failure panics by
+  design. Recompile against the new generation — there is no runtime migration.
+
+### Agent instructions file
+
+`CLAUDE.md` is now `AGENTS.md` (AGENTS.md convention; Claude/Anthropic-specific
+framing removed). Point your coding agent at `AGENTS.md`.
 
 ## v6.0: trustedge → sealedge rebrand — clean break
 
