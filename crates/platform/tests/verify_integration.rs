@@ -224,6 +224,55 @@ mod http_tests {
     }
 
     // -----------------------------------------------------------------------
+    // Test 1b: static pages (verify + receipt viewer)
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn test_static_pages_served() -> Result<()> {
+        let app = create_test_app().await;
+
+        for (path, marker) in [
+            ("/verify", "Attestation Verifier"),
+            ("/receipts", "Receipt Viewer"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), axum::http::StatusCode::OK, "{path}");
+            assert!(
+                response
+                    .headers()
+                    .get(axum::http::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|ct| ct.starts_with("text/html")),
+                "{path} must be HTML"
+            );
+
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let html = std::str::from_utf8(&body).unwrap();
+            assert!(html.contains(marker), "{path} must embed its page");
+            // The receipt viewer must fetch the org-scoped API, never a baked-in base URL.
+            if path == "/receipts" {
+                assert!(
+                    html.contains("/v1/receipts/"),
+                    "receipt page must call the same-origin API"
+                );
+                assert!(
+                    !html.contains("VITE_API"),
+                    "receipt page must not carry dashboard build-time config"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
     // Test 2: JWKS endpoint
     // -----------------------------------------------------------------------
 

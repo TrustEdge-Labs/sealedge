@@ -66,7 +66,6 @@ axum = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
 tower-http = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
-utoipa-swagger-ui = { version = "6.0", features = ["axum"], optional = true }
 governor = { version = "0.10", features = ["dashmap"], optional = true }
 ipnet = { version = "2", optional = true }
 
@@ -75,7 +74,7 @@ default = []
 postgres = ["dep:sqlx", "dep:bcrypt", "dep:sha2", "dep:dotenvy"]
 ca = ["dep:x509-parser", "dep:der", "dep:spki", "dep:pkcs8", "dep:x509-cert", "dep:const-oid"]
 yubikey = ["ca", "sealedge-core/yubikey"]
-http = ["dep:axum", "dep:tower", "dep:tower-http", "dep:tokio", "dep:utoipa-swagger-ui", "dep:sha2", "dep:dotenvy", "dep:governor", "dep:ipnet"]
+http = ["dep:axum", "dep:tower", "dep:tower-http", "dep:tokio", "dep:sha2", "dep:dotenvy", "dep:governor", "dep:ipnet"]
 test-utils = []
 openapi = ["dep:utoipa"]
 

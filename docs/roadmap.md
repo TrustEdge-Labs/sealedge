@@ -21,8 +21,8 @@ Sealedge v2.6 is a **security-hardened, production-ready platform** with:
 - ✅ **Encrypted Keys at Rest**: SEALEDGE-KEY-V2 format (Ed25519 signing + X25519 key-agreement; PBKDF2-SHA256 600k + AES-256-GCM), 0600 permissions, zeroize-on-drop
 - ✅ **YubiKey Hardware Signing**: PIV ECDSA P-256 via `seal wrap --backend yubikey`
 - ✅ **Platform Service**: Axum HTTP verification with PostgreSQL backend, 2 MB body limit, per-IP rate limiting, configurable CORS
-- ✅ **Docker Deployment**: One-command `docker compose up` with auto-migration, optional TLS termination
-- ✅ **SvelteKit Dashboard**: Verification status and receipt viewing (no client-side credentials)
+- ✅ **Docker Deployment**: One-command `docker compose up` with auto-migration (TLS terminates upstream of the platform port)
+- ✅ **Receipt Viewer**: Static platform-served page at /receipts (org-scoped lookup, no client-side credentials stored)
 - ✅ **Browser Verification**: WASM-based .seal archive verification with working decrypt
 - ✅ **QUIC TLS Verified**: Real signature verification in HardwareBackedVerifier (MITM-proof)
 - ✅ **Security Validated**: comprehensive test suite across 9 workspace crates, 16 milestones shipped (v1.0-v2.6)

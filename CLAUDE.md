@@ -40,23 +40,17 @@ cargo build -p sealedge-platform --features "http,postgres,ca"      # Full platf
 cargo test --features yubikey --test yubikey_integration
 ```
 
-### Dashboard (web/dashboard/)
+### Web Pages (web/verify/, web/receipts/, web/demo/)
 
-```bash
-# Install dependencies
-cd web/dashboard && npm install
+Hand-written static HTML pages, no build step and no JavaScript dependencies.
+The platform embeds them at compile time via `include_str!` and serves them
+itself — there is no separate web server container.
 
-# Development server
-cd web/dashboard && npm run dev
-
-# Production build
-cd web/dashboard && npm run build
-
-# Type checking
-cd web/dashboard && npm run check
-```
-
-The dashboard is a SvelteKit app that provides a web UI for managing devices and viewing verification receipts. It connects to the platform server API at the URL configured in `.env.local` (defaults to `http://localhost:3001`).
+- `web/verify/index.html` — self-contained attestation verifier (served at `/verify`)
+- `web/receipts/index.html` — receipt viewer (served at `/receipts`); looks up
+  `GET /v1/receipts/{id}`, which is org-scoped, so the page takes a Bearer token
+  in a form field (memory only, never stored)
+- `web/demo/` — wasm-pack demo target for `sealedge-seal-wasm`
 
 ## Architecture Overview
 
@@ -78,8 +72,8 @@ Sealedge is a Cargo workspace with 9 crates under `crates/` (plus `examples/cam.
 **Experimental Crates:**
 - Experimental community crates (`sealedge-pubky`, `sealedge-pubky-advanced`) live in `crates/experimental/` as a separate standalone workspace. They are not part of the root workspace or CI pipeline.
 
-**Web Dashboard:**
-- `web/dashboard/` - SvelteKit admin dashboard for device management and receipt viewing
+**Web Pages:**
+- `web/verify/`, `web/receipts/`, `web/demo/` - Static HTML pages (no framework, no build step)
 
 ### Key Modules in `crates/core/src/`
 
@@ -107,7 +101,7 @@ Sealedge is a Cargo workspace with 9 crates under `crates/` (plus `examples/cam.
 ### GitHub Organization
 
 The TrustEdge-Labs GitHub org contains 3 repos:
-- **sealedge** — This monorepo: Rust workspace + SvelteKit dashboard
+- **sealedge** — This monorepo: Rust workspace + static web pages
 - **trustedgelabs-website** — Product website
 - **shipsecure** — Separate product
 

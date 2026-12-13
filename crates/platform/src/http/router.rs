@@ -28,7 +28,7 @@ use super::{
     handlers::{health_handler, jwks_handler, verify_attestation_handler, verify_handler},
     rate_limit::{rate_limit_middleware, RateLimitState},
     state::AppState,
-    static_files::verify_page_handler,
+    static_files::{receipts_page_handler, verify_page_handler},
 };
 
 /// Build the base router with routes shared across all feature configurations.
@@ -45,7 +45,8 @@ pub fn build_base_router() -> Router<AppState> {
     let router = Router::new()
         .route("/.well-known/jwks.json", get(jwks_handler))
         .route("/healthz", get(health_handler))
-        .route("/verify", get(verify_page_handler));
+        .route("/verify", get(verify_page_handler))
+        .route("/receipts", get(receipts_page_handler));
 
     // /v1/witness without a durable ledger: refuse loudly with 503 (A5) rather
     // than fake durability. The postgres variant is wired in `create_router`
