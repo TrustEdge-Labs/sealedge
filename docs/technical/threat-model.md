@@ -40,7 +40,7 @@ Sealedge is a cryptographic provenance system for edge device data. It proves th
                                                      v
                                               [Cryptographic Receipt (JWS)]
                                                      |
-                                              [Dashboard (SvelteKit + nginx)]
+                                              [Static pages: /verify, /receipts (platform-served)]
                                               [Browser WASM (seal-wasm)]
 
 [Network Transport (optional)]
@@ -53,7 +53,8 @@ Sealedge is a cryptographic provenance system for edge device data. It proves th
 
 ```
 platform-server (Rust, Axum HTTP) <-> postgres (internal network, no external port)
-                                  <-> dashboard (nginx static, port 3000)
+       |
+       +-- serves static pages itself: /verify, /receipts (compile-time include_str!)
 ```
 
 ---
@@ -197,7 +198,7 @@ See **RSA Vulnerability History** section for full timeline.
 **Mitigations**:
 - QUIC transport uses `webpki-roots` trust store by default — consistent cross-platform certificate validation
 - `insecure-tls` is a compile-time feature flag; `build.rs` includes a compile-time guard that prevents release builds from enabling `insecure-tls` (uses `cfg!(not(debug_assertions))` check — not a runtime config)
-- Docker Compose stack: platform-server and postgres communicate over Docker internal network; postgres port is not exposed externally; dashboard served via nginx with TLS termination upstream
+- Docker Compose stack: platform-server and postgres communicate over Docker internal network; postgres port is not exposed externally; the platform serves its own static pages (/verify, /receipts) — no separate web-server container; TLS termination is upstream of the platform port
 
 ---
 
@@ -220,9 +221,9 @@ See **RSA Vulnerability History** section for full timeline.
 
 ---
 
-### T9: Dashboard / API Authentication Bypass
+### T9: API Authentication Bypass
 
-**Description**: An adversary gains access to the platform API or dashboard without valid credentials, or exploits CORS misconfigurations to make cross-origin requests on behalf of authenticated users.
+**Description**: An adversary gains access to the platform API without valid credentials, or exploits CORS misconfigurations to make cross-origin requests on behalf of authenticated users.
 
 **Attack Vectors**: Missing auth middleware, JWT algorithm confusion, CORS wildcard, credential theft via XSS.
 
@@ -450,7 +451,7 @@ RUSTSEC-2023-0071 was removed from `.cargo/audit.toml`. `cargo-audit` now passes
 | T6: Legacy envelope format | MITIGATED | v2.2 |
 | T7: Insecure transport | MITIGATED | v1.4 / v2.2 |
 | T8: Replay attacks on verification | PARTIAL | — |
-| T9: API / dashboard auth bypass | MITIGATED | v1.7 |
+| T9: API auth bypass | MITIGATED | v1.7 |
 | T10: Secret material in memory | MITIGATED | v1.7 |
 | T11: Supply chain vulnerabilities | MITIGATED | v1.3 / v2.2 |
 | T12: YubiKey hardware fallback | MITIGATED | v1.1 |

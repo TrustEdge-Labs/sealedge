@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sealedge Receipt Viewer</title>
+  <!--
+    Static receipt viewer for the Sealedge Platform — replaces the retired
+    SvelteKit dashboard. Served by the platform at GET /receipts (compiled in
+    via include_str!). Self-contained: no external assets, no CDN, no build.
+
+    Data comes from GET /v1/receipts/{id} (same origin). That endpoint is
+    org-scoped: paste an org admin token to authorize the lookup. The token is
+    kept in memory only — never written to localStorage or cookies.
+
+    All dynamic values are rendered via textContent; JSON is rendered via
+    JSON.stringify into a <pre>. No innerHTML with server data anywhere.
+  -->
+  <style>
+    :root {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem 1rem;
+      background: #f3f4f6;
+      color: #111827;
+      display: flex;
+      justify-content: center;
+      min-height: 100vh;
+    }
+    .container { width: 100%; max-width: 720px; }
+    .title {
+      font-size: 1.5rem;
+      font-weight: 700;
+      color: #111827;
+      margin-bottom: 0.25rem;
+    }
+    .subtitle {
+      font-size: 0.9rem;
+      color: #6b7280;
+      margin-bottom: 2rem;
+    }
+    .card {
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      padding: 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    label {
+      display: block;
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: #374151;
+      margin-bottom: 0.5rem;
+    }
+    input[type="text"], input[type="password"] {
+      display: block;
+      width: 100%;
+      font-size: 0.875rem;
+      color: #111827;
+      padding: 0.5rem 0.75rem;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      background: #fff;
+      margin-bottom: 1rem;
+    }
+    input:focus { outline: 2px solid #6366f1; outline-offset: 2px; }
+    .hint {
+      font-size: 0.75rem;
+      font-weight: 400;
+      color: #9ca3af;
+      margin-left: 0.25rem;
+    }
+    button {
+      padding: 0.625rem 1.25rem;
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: #fff;
+      background: #4f46e5;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    button:hover { background: #4338ca; }
+    button:disabled { background: #c7d2fe; cursor: wait; }
+    button.secondary {
+      color: #374151;
+      background: #f3f4f6;
+      border: 1px solid #d1d5db;
+      margin-left: 0.5rem;
+    }
+    button.secondary:hover { background: #e5e7eb; }
+    .error {
+      display: none;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
+      font-size: 0.875rem;
+      padding: 0.75rem 1rem;
+      border-radius: 6px;
+      margin-bottom: 1.25rem;
+      white-space: pre-wrap;
+    }
+    .kv-grid {
+      display: grid;
+      grid-template-columns: 160px 1fr;
+      gap: 0.5rem 1rem;
+      font-size: 0.875rem;
+    }
+    .kv-grid dt { color: #6b7280; font-weight: 600; }
+    .kv-grid dd { margin: 0; word-break: break-all; }
+    pre {
+      background: #f9fafb;
+      border: 1px solid #e5e7eb;
+      border-radius: 6px;
+      padding: 1rem;
+      font-size: 0.8rem;
+      line-height: 1.5;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+      font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    }
+    details { margin-top: 1rem; }
+    summary {
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: #374151;
+      cursor: pointer;
+      margin-bottom: 0.5rem;
+    }
+    .actions { margin-top: 1.25rem; }
+    .note {
+      font-size: 0.8rem;
+      color: #6b7280;
+      line-height: 1.6;
+    }
+    .note code {
+      background: #f9fafb;
+      border: 1px solid #e5e7eb;
+      border-radius: 4px;
+      padding: 0.1rem 0.35rem;
+      font-size: 0.75rem;
+      font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    }
+    .empty { color: #6b7280; font-size: 0.875rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1 class="title">Sealedge Receipt Viewer</h1>
+    <p class="subtitle">Look up a verification receipt issued by this platform.</p>
+
+    <div id="error" class="error" role="alert"></div>
+
+    <div class="card">
+      <label for="receipt-id">Receipt ID</label>
+      <input type="text" id="receipt-id" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off" spellcheck="false" />
+
+      <label for="token">Org admin token <span class="hint">(required — the receipts endpoint is org-scoped; kept in memory only)</span></label>
+      <input type="password" id="token" placeholder="Bearer token" autocomplete="off" />
+
+      <button id="load-btn" type="button">Load receipt</button>
+    </div>
+
+    <div class="card" id="result-card" hidden>
+      <dl class="kv-grid" id="kv"></dl>
+      <h3 style="font-size:0.875rem; color:#6b7280; margin:1.25rem 0 0.5rem;">JWS claims</h3>
+      <pre id="claims"></pre>
+      <details>
+        <summary>Raw JWS (detached signature format)</summary>
+        <pre id="jws"></pre>
+      </details>
+      <div class="actions">
+        <button id="download-btn" type="button">Download receipt.json</button>
+        <button id="copy-jws-btn" type="button" class="secondary">Copy raw JWS</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <p class="note">
+        Device management and receipt listing are available through the platform API with an
+        org admin token, e.g.
+        <code>curl $PLATFORM/v1/devices -H "Authorization: Bearer &lt;token&gt;"</code>.
+        This page only reads <code>GET /v1/receipts/{id}</code>.
+      </p>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var idInput = document.getElementById("receipt-id");
+      var tokenInput = document.getElementById("token");
+      var loadBtn = document.getElementById("load-btn");
+      var errorBox = document.getElementById("error");
+      var resultCard = document.getElementById("result-card");
+      var kv = document.getElementById("kv");
+      var claimsPre = document.getElementById("claims");
+      var jwsPre = document.getElementById("jws");
+      var downloadBtn = document.getElementById("download-btn");
+      var copyJwsBtn = document.getElementById("copy-jws-btn");
+
+      var currentReceipt = null;
+
+      function showError(message) {
+        errorBox.textContent = message;
+        errorBox.style.display = "block";
+      }
+
+      function clearError() {
+        errorBox.textContent = "";
+        errorBox.style.display = "none";
+      }
+
+      function kvRow(label, value) {
+        var dt = document.createElement("dt");
+        dt.textContent = label;
+        var dd = document.createElement("dd");
+        dd.textContent = value;
+        kv.appendChild(dt);
+        kv.appendChild(dd);
+      }
+
+      function loadReceipt() {
+        var id = idInput.value.trim();
+        if (!id) {
+          showError("Enter a receipt ID.");
+          return;
+        }
+
+        clearError();
+        resultCard.hidden = true;
+        loadBtn.disabled = true;
+        loadBtn.textContent = "Loading…";
+
+        var headers = { "Accept": "application/json" };
+        var token = tokenInput.value.trim();
+        if (token) {
+          headers["Authorization"] = "Bearer " + token;
+        }
+
+        fetch("/v1/receipts/" + encodeURIComponent(id), { headers: headers })
+          .then(function (res) {
+            if (res.status === 401) {
+              throw new Error("Unauthorized — the receipts endpoint requires an org admin token. Paste a valid token above.");
+            }
+            if (res.status === 404) {
+              throw new Error("Receipt not found: " + id);
+            }
+            if (!res.ok) {
+              throw new Error("Request failed: HTTP " + res.status + " " + res.statusText);
+            }
+            return res.json();
+          })
+          .then(function (receipt) {
+            currentReceipt = receipt;
+            render(receipt);
+          })
+          .catch(function (err) {
+            resultCard.hidden = true;
+            showError(err && err.message ? err.message : "Network error — is the platform reachable?");
+          })
+          .then(function () {
+            loadBtn.disabled = false;
+            loadBtn.textContent = "Load receipt";
+          });
+      }
+
+      function render(receipt) {
+        kv.textContent = "";
+        kvRow("Receipt ID", receipt.id || "");
+        kvRow("Key ID (kid)", receipt.kid || "");
+        claimsPre.textContent = JSON.stringify(receipt.claims, null, 2) || "null";
+        jwsPre.textContent = receipt.jws || "";
+        resultCard.hidden = false;
+      }
+
+      function download() {
+        if (!currentReceipt) return;
+        var blob = new Blob([JSON.stringify(currentReceipt, null, 2)], { type: "application/json" });
+        var url = URL.createObjectURL(blob);
+        var link = document.createElement("a");
+        link.href = url;
+        link.download = "receipt-" + (currentReceipt.id || "unknown") + ".json";
+        link.click();
+        URL.revokeObjectURL(url);
+      }
+
+      function copyJws() {
+        if (!currentReceipt || !currentReceipt.jws) return;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(currentReceipt.jws).then(function () {
+            copyJwsBtn.textContent = "Copied";
+            setTimeout(function () { copyJwsBtn.textContent = "Copy raw JWS"; }, 1500);
+          });
+        }
+      }
+
+      // Prefill from ?id= so receipts are shareable as /receipts?id=<uuid>.
+      var params = new URLSearchParams(window.location.search);
+      var prefill = params.get("id");
+      if (prefill) {
+        idInput.value = prefill;
+        if (tokenInput.value.trim()) {
+          loadReceipt();
+        }
+      }
+
+      loadBtn.addEventListener("click", loadReceipt);
+      idInput.addEventListener("keydown", function (e) { if (e.key === "Enter") loadReceipt(); });
+      tokenInput.addEventListener("keydown", function (e) { if (e.key === "Enter") loadReceipt(); });
+      downloadBtn.addEventListener("click", download);
+      copyJwsBtn.addEventListener("click", copyJws);
+    })();
+  </script>
+</body>
+</html>

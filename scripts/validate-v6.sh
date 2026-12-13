@@ -4,7 +4,7 @@
 # Project: sealedge — Privacy and trust at the edge.
 #
 # Full v6.0 validation gate — mirrors ci.yml build-and-test feature matrix
-# plus WASM / dashboard build / docker compose e2e / demo roundtrip.
+# plus WASM build / docker compose e2e / demo roundtrip.
 # Run before cutting the v6.0.0 tag to prove every gate is green.
 #
 # Writes validate-v6.log to $PWD (excerpted into 89-VERIFICATION.md per D-03).
@@ -62,7 +62,7 @@ warn() { echo "  ⚠ $1 (warning)"; WARN=$((WARN + 1)); }
 
 # ── Banner ───────────────────────────────────────────────────────────
 echo "● Sealedge v6.0 validation gate"
-echo "  Mode: full matrix + WASM + dashboard + docker e2e"
+echo "  Mode: full matrix + WASM + docker e2e"
 if $SKIP_DOCKER; then
     echo "  Docker gate: SKIPPED (--skip-docker)"
 fi
@@ -120,35 +120,6 @@ if command -v wasm-pack &> /dev/null; then
     fi
 else
     skip "wasm-pack not installed (cargo install wasm-pack)"
-fi
-
-# ── Step 4: Dashboard build + typecheck ──────────────────────────────
-step "Step 4: Dashboard build + typecheck (web/dashboard per D-12)"
-if [ -d "web/dashboard" ]; then
-    DASHBOARD_OK=true
-    if (cd web/dashboard && npm ci); then
-        pass "dashboard npm ci"
-    else
-        fail "dashboard npm ci"
-        DASHBOARD_OK=false
-    fi
-    if $DASHBOARD_OK; then
-        if (cd web/dashboard && npm run build); then
-            pass "dashboard npm run build"
-        else
-            fail "dashboard npm run build"
-            DASHBOARD_OK=false
-        fi
-    fi
-    if $DASHBOARD_OK; then
-        if (cd web/dashboard && npm run check); then
-            pass "dashboard npm run check (typecheck)"
-        else
-            fail "dashboard npm run check"
-        fi
-    fi
-else
-    skip "web/dashboard directory not found"
 fi
 
 # ── Step 5: Docker compose + demo roundtrip ──────────────────────────

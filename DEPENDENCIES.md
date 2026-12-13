@@ -83,7 +83,6 @@ Consolidated verification and CA service. Merges sealedge-verify-core and sealed
 | tokio | 1.0 | Async runtime for HTTP service | Used |
 | sha2 | 0.10 | SHA-256 for Bearer token hashing in auth middleware | Used |
 | dotenvy | 0.15 | `.env` file loading for Config::from_env() | Used |
-| utoipa-swagger-ui | 6.0 | OpenAPI UI (also gated on `openapi` feature) | Used (optional) |
 
 **Feature `postgres` (multi-tenant backend):**
 

@@ -20,10 +20,9 @@ scripts/
 ├── build-wasm-demo.sh     # Build the seal-wasm module for the web/demo verifier
 ├── demo.sh                # End-to-end demo (keygen, wrap, verify; supports --local)
 ├── demo-attestation.sh    # End-to-end SBOM attestation demo
-├── generate-types.sh      # Generate web/dashboard TypeScript types from JSON Schema
 ├── consolidate-docs.sh    # Documentation consolidation helper
 ├── test-inventory.sh      # Generate a per-crate/per-module test inventory baseline
-├── validate-v6.sh         # Full v6.0 validation gate (feature matrix + WASM/dashboard/e2e)
+├── validate-v6.sh         # Full v6.0 validation gate (feature matrix + WASM/e2e)
 └── project/               # Project maintenance utilities
     ├── add-copyright.sh   # Add copyright headers to source files
     └── check-docs.sh      # Documentation status/consistency check
@@ -59,7 +58,7 @@ Scripts for daily development workflows:
 - **pre-commit.sh**: Git pre-commit hook checks for code quality
 - **fast-bench.sh**: Fast performance benchmarks for local development (local-only, no CI integration)
 - **fix-copyright.sh**: Automated copyright header maintenance
-- **validate-v6.sh**: Full v6.0 validation gate mirroring the CI feature matrix plus WASM, dashboard build, docker-compose e2e, and demo roundtrip
+- **validate-v6.sh**: Full v6.0 validation gate mirroring the CI feature matrix plus WASM, docker-compose e2e, and demo roundtrip
 
 ### Demos
 - **demo.sh**: End-to-end demo — keygen, wrap, local verify, and optional server verify. Supports `--local` (skip server) and `--docker`
@@ -67,7 +66,6 @@ Scripts for daily development workflows:
 
 ### Build & Codegen
 - **build-wasm-demo.sh**: Build the `seal-wasm` module into `web/demo/pkg` for the browser verifier
-- **generate-types.sh**: Generate TypeScript interfaces (`web/dashboard/src/lib/types.ts`) from the `sealedge-types` JSON Schema fixtures
 
 ### Documentation & Inventory
 - **consolidate-docs.sh**: Documentation consolidation helper
@@ -105,7 +103,6 @@ For full statistical accuracy, use `cargo bench` in the `crates/core/` directory
 - **Cargo/Rust** toolchain for building and testing
 - **OpenSSL** for cryptographic operations in demos
 - **wasm-pack** for `build-wasm-demo.sh`
-- **Node.js/npx** for `generate-types.sh`
 - **syft** for `demo-attestation.sh`
 
 ## 📝 Contributing

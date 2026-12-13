@@ -4,7 +4,7 @@
 
 # Sealedge Platform — Full Stack
 #
-# Starts postgres, platform-server, and dashboard with a single command.
+# Starts postgres and the platform server with a single command.
 # Copy deploy/.env.example to deploy/.env before first run.
 # See deploy/.env.example for all available settings.
 #
@@ -48,32 +48,6 @@ services:
       retries: 5
       start_period: 5s
     command: ["sh", "-c", "sealedge-platform-server migrate && sealedge-platform-server serve"]
-    restart: unless-stopped
-
-  dashboard:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.dashboard
-      args:
-        VITE_API_BASE: http://localhost:3001
-    ports:
-      - "8080:8080"
-      - "8443:8443"
-    # environment:
-    #   TLS termination: set these to enable HTTPS on port 8443
-    #   SSL_CERT_PATH: /certs/server.crt
-    #   SSL_KEY_PATH: /certs/server.key
-    # volumes:
-    #   Mount your TLS certificates directory when using HTTPS:
-    #   - /path/to/your/certs:/certs:ro
-    depends_on:
-      platform-server:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz || exit 1"]
-      interval: 10s
-      timeout: 3s
-      retries: 3
     restart: unless-stopped
 
 volumes:

@@ -64,7 +64,7 @@ docker compose -f deploy/docker-compose.yml up -d --build
 ./scripts/demo.sh
 ```
 
-This starts the full Sealedge stack (platform server, PostgreSQL, dashboard) and runs an
+This starts the full Sealedge stack (platform server, PostgreSQL) and runs an
 end-to-end demo: key generation, archive wrapping, server-side verification, and receipt
 retrieval.
 
@@ -195,7 +195,7 @@ Hardware-backed signing is supported via YubiKey PIV (`seal wrap --backend yubik
 
 Sealedge is a Rust workspace with 9 crates organized as a monolithic core library with thin
 CLI and WASM shells, plus a platform verification service with PostgreSQL backend and
-SvelteKit dashboard.
+static web pages (receipt viewer, attestation verifier) served by the platform itself.
 
 For crate breakdown, module hierarchy, data flow, and testing details, see
 [docs/architecture.md](docs/architecture.md).
