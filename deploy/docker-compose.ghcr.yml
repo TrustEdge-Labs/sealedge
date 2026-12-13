@@ -1,0 +1,67 @@
+# Copyright (c) 2025 TRUSTEDGE LABS LLC
+# MPL-2.0: https://mozilla.org/MPL/2.0/
+# Project: sealedge — Privacy and trust at the edge.
+
+# Sealedge Platform — Full Stack (prebuilt CI image)
+#
+# Identical to docker-compose.yml but runs the image that CI publishes to
+# ghcr.io/trustedge-labs/sealedge-platform-server instead of compiling from
+# source — useful on small hosts (a 1-vCPU droplet) where the Rust build is
+# slow and memory-hungry.
+#
+# Tag policy (see .github/workflows/publish-platform.yml):
+#   push to main -> :main and :sha-<short>
+#   tag v*       -> :<version> and :latest
+#
+# Usage (from the repository root):
+#   cp deploy/.env.example deploy/.env
+#   mkdir -p deploy/jwks && chown 999:999 deploy/jwks   # persistent JWKS key
+#   docker compose -f deploy/docker-compose.ghcr.yml up -d
+#
+# Update to the latest published image:
+#   docker compose -f deploy/docker-compose.ghcr.yml pull && \
+#   docker compose -f deploy/docker-compose.ghcr.yml up -d
+
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    env_file: .env
+    environment:
+      POSTGRES_USER: sealedge
+      POSTGRES_DB: sealedge
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    # No host port exposed — database is internal to the Docker network.
+    # For direct access: docker compose exec postgres psql -U sealedge
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sealedge"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  platform-server:
+    image: ghcr.io/trustedge-labs/sealedge-platform-server:main
+    env_file: .env
+    environment:
+      PORT: "3001"
+    volumes:
+      # Persistent JWKS signing key — see header notes in docker-compose.yml.
+      - ./jwks:/jwks
+    ports:
+      # Loopback only; front with a TLS reverse proxy.
+      - "127.0.0.1:3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    command: ["sh", "-c", "sealedge-platform-server migrate && sealedge-platform-server serve"]
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

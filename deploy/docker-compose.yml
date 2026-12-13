@@ -2,20 +2,37 @@
 # MPL-2.0: https://mozilla.org/MPL/2.0/
 # Project: sealedge — Privacy and trust at the edge.
 
-# Sealedge Platform — Full Stack
+# Sealedge Platform — Full Stack (source build)
 #
 # Starts postgres and the platform server with a single command.
-# Copy deploy/.env.example to deploy/.env before first run.
-# See deploy/.env.example for all available settings.
+# Copy deploy/.env.example to deploy/.env before first run and set the
+# credentials it marks REQUIRED — release builds refuse to boot without
+# JWKS_KEY_PATH and JWKS_KEY_PASSPHRASE (fail-closed by design).
 #
-# Usage:
+# Relative paths in this file resolve against this file's directory, so it can
+# be invoked from the repository root or from deploy/:
+#
 #   cp deploy/.env.example deploy/.env
-#   docker compose -f deploy/docker-compose.yml up --build
+#   mkdir -p deploy/jwks && chown 999:999 deploy/jwks   # persistent JWKS key
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#
+# Two hardening details proven on the production verifier droplet:
+# - ./jwks is bind-mounted at /jwks (JWKS_KEY_PATH): without it the signing
+#   key is regenerated on every container recreation and every receipt
+#   issued before the restart stops verifying. The directory must be
+#   writable by the container user (uid 999 in the shipped image).
+# - The HTTP port binds to loopback only: Docker publishes ports through its
+#   own iptables rules, which bypass host firewalls like ufw. Put a TLS
+#   reverse proxy (Caddy/nginx) in front; do not expose 3001 directly.
+#
+# To run the prebuilt CI image instead of building from source, use
+# deploy/docker-compose.ghcr.yml.
 
 services:
+
   postgres:
     image: postgres:16-alpine
-    env_file: deploy/.env
+    env_file: .env
     environment:
       POSTGRES_USER: sealedge
       POSTGRES_DB: sealedge
@@ -33,11 +50,15 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    env_file: deploy/.env
+    env_file: .env
     environment:
       PORT: "3001"
+    volumes:
+      # Persistent JWKS signing key — see header notes.
+      - ./jwks:/jwks
     ports:
-      - "3001:3001"
+      # Loopback only; front with a TLS reverse proxy.
+      - "127.0.0.1:3001:3001"
     depends_on:
       postgres:
         condition: service_healthy

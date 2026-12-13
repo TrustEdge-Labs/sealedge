@@ -60,6 +60,7 @@ For continuous data streams (video, audio, sensor data), use `.seal` archives:
 ```bash
 git clone https://github.com/TrustEdge-Labs/sealedge.git && cd sealedge
 cp deploy/.env.example deploy/.env
+mkdir -p deploy/jwks && chown 999:999 deploy/jwks
 docker compose -f deploy/docker-compose.yml up -d --build
 ./scripts/demo.sh
 ```
@@ -70,6 +71,10 @@ retrieval.
 
 No Docker? Run `./scripts/demo.sh --local` with just Rust installed for local-only
 verification.
+
+Small host, or prefer not to compile? CI publishes a prebuilt image to GHCR — run the
+same stack with `deploy/docker-compose.ghcr.yml` instead (see its header for the
+pull-based update flow).
 
 ## Use Cases
 
